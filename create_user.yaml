@@ -1,0 +1,57 @@
+---
+- name: Create AD User from ServiceDesk Description, Email Info, and Require Password Change
+  hosts: all
+  gather_facts: no
+
+  vars:
+    password: "{{ lookup('password', '/dev/null length=14 chars=ascii_letters,digits') ~ '!' }}"
+
+  tasks:
+    - name: Store HTML description from webhook
+      set_fact:
+        desc_html: "{{ awx_webhook_payload.desc }}"
+
+    - name: Replace <br> and </div> with newlines, remove <div>
+      set_fact:
+        desc_lined: "{{ desc_html
+                        | regex_replace('<br\\s*/?>', '\n')
+                        | regex_replace('</div>', '\n')
+                        | regex_replace('<div.*?>', '') }}"
+
+    - name: Remove any other HTML tags and &nbsp;
+      set_fact:
+        desc_clean: "{{ desc_lined | regex_replace('<[^>]+>', '') | regex_replace('&nbsp;', ' ') }}"
+
+    - name: Extract user fields using regex_findall
+      set_fact:
+        user_name:   "{{ (desc_clean | regex_findall('username: ([^\\n]+)')) | first | default('') | trim }}"
+        first_name:  "{{ (desc_clean | regex_findall('first_name: ([^\\n]+)')) | first | default('') | trim }}"
+        last_name:   "{{ (desc_clean | regex_findall('last_name: ([^\\n]+)')) | first | default('') | trim }}"
+        department:  "{{ (desc_clean | regex_findall('department: ([^\\n]+)')) | first | default('') | trim }}"
+        email:       "{{ (desc_clean | regex_findall('email: ([^\\n]+)')) | first | default('') | trim }}"
+        user_ou:     "{{ (desc_clean | regex_findall('ou: ([^\\n]+)')) | first | default('') | trim }}"
+
+    - name: Debug - Show all extracted values
+      debug:
+        msg:
+          - "user_name: {{ user_name }}"
+          - "first_name: {{ first_name }}"
+          - "last_name: {{ last_name }}"
+          - "department: {{ department }}"
+          - "email: {{ email }}"
+          - "ou: {{ user_ou }}"
+          - "password: {{ password }}"
+
+    - name: Create AD user with extracted values (force password change at next logon)
+      microsoft.ad.user:
+        name: "{{ user_name }}"
+        upn: "{{ user_name }}@zain-lab.local"
+        password: "{{ password }}"
+        path: "{{ user_ou }}"
+        state: present
+        password_expired: true
+      register: ad_user
+
+    - name: Show AD module result
+      debug:
+        var: ad_user

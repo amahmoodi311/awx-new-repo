@@ -1,0 +1,141 @@
+---
+- name: Create VM from Service Desk Webhook
+  hosts: localhost
+  gather_facts: no
+
+  vars:
+    esxi_hostname: "esxi.zain-lab.local"
+    esxi_username: "root"
+    esxi_password: "P@ssw0rd"
+    validate_certs: false
+
+  tasks:
+    - name: Store HTML description from webhook
+      set_fact:
+        desc_html: "{{ awx_webhook_payload.desc }}"
+
+    - name: Replace <br> and </div> with newlines, remove <div>
+      set_fact:
+        desc_lined: |
+          {{ desc_html
+          | regex_replace('<br\s*/?>', '\n')
+          | regex_replace('</div>', '\n')
+          | regex_replace('<div.*?>', '') }}
+
+    - name: Remove any other HTML tags and &nbsp;
+      set_fact:
+        desc_clean: "{{ desc_lined
+                        | regex_replace('<[^>]+>', '')
+                        | regex_replace('&nbsp;', ' ')}}"
+
+    - name: Remove HTML entities like &quot; and straight quotes
+      set_fact:
+        desc_cleaned: "{{ desc_clean | regex_replace('&quot;', '') | regex_replace('\"', '') }}"
+
+    - name: Extract VM parameters using regex_findall with robust defaults
+      set_fact:
+        vm_name:    "{{ (desc_cleaned | regex_findall('vm_name: ([^\n]+)')) | first | default('test-vm') | trim }}"
+        cpu:        "{{ (desc_cleaned | regex_findall('cpu:\\s*(\\d+)')) | first | default('1') | trim | int }}"
+        memory_mb:  "{{ (desc_cleaned | regex_findall('memory_mb:\\s*(\\d+)')) | first | default('1024') | trim | int }}"
+        disk_gb:    "{{ (desc_cleaned | regex_findall('disk_gb:\\s*(\\d+)')) | first | default('20') | trim | int }}"
+        guest_os:   "{{ (desc_cleaned | regex_findall('guest_os: ([^\n]+)')) | first | default('ubuntu64Guest') | trim }}"
+        datastore:  "{{ (desc_cleaned | regex_findall('datastore: ([^\n]+)')) | first | default('datastore1') | trim }}"
+        network:    "{{ (desc_cleaned | regex_findall('network: ([^\n]+)')) | first | default('VM Network') | trim }}"
+        iso_path:   "{{ (desc_cleaned | regex_findall('iso_path: ([^\n]+)')) | first | default('') | trim }}"
+
+    - name: Convert extracted parameters to integers
+      set_fact:
+        cpu: "{{ cpu | int }}"
+        memory_mb: "{{ memory_mb | int }}"
+        disk_gb: "{{ disk_gb | int }}"
+
+    - name: Debug extracted VM parameters before assertion
+      debug:
+        msg:
+          - "desc_cleaned: {{ desc_cleaned }}"
+          - "cpu: {{ cpu }} ({{ cpu | type_debug }})"
+          - "memory_mb: {{ memory_mb }} ({{ memory_mb | type_debug }})"
+          - "disk_gb: {{ disk_gb }} ({{ disk_gb | type_debug }})"
+
+    - name: Assert hardware and disk vars are present and valid
+      assert:
+        that:
+          - memory_mb is not none
+          - cpu is not none
+          - disk_gb is not none
+          - (memory_mb | int) > 0
+          - (cpu | int) > 0
+          - (disk_gb | int) > 0
+        fail_msg: "A required VM hardware parameter is missing or not valid!"
+
+    - name: Build disk and hardware dicts defensively
+      set_fact:
+        final_disk:
+          - size_gb: "{{ disk_gb }}"
+            type: thin
+            datastore: "{{ datastore }}"
+        final_hardware:
+          memory_mb: "{{ memory_mb }}"
+          num_cpus: "{{ cpu }}"
+
+    - name: Show final disk and hardware dicts (before vmware_guest)
+      debug:
+        msg:
+          - "final_disk type: {{ final_disk | type_debug }}"
+          - "final_disk value: {{ final_disk }}"
+          - "final_hardware type: {{ final_hardware | type_debug }}"
+          - "final_hardware value: {{ final_hardware }}"
+
+    - name: Show all variables and dicts about to be passed to vmware_guest
+      debug:
+        msg:
+          - "vm_name: {{ vm_name }} ({{ vm_name | type_debug }})"
+          - "hardware: {{ final_hardware }} ({{ final_hardware.memory_mb | type_debug }}, {{ final_hardware.num_cpus | type_debug }})"
+          - "disk: {{ final_disk }}"
+          - "guest_os: {{ guest_os }}"
+          - "datastore: {{ datastore }}"
+          - "network: {{ network }}"
+          - "iso_path: {{ iso_path }}"
+
+    - name: Debug - Show all extracted VM values
+      debug:
+        msg:
+          - "vm_name: {{ vm_name | default('MISSING') }}"
+          - "cpu: {{ cpu | default('MISSING') }}"
+          - "memory_mb: {{ memory_mb | default('MISSING') }}"
+          - "disk_gb: {{ disk_gb | default('MISSING') }}"
+          # - "guest_os: {{ guest_os | default('MISSING') }}"
+          - "datastore: {{ datastore | default('MISSING') }}"
+          - "network: {{ network | default('MISSING') }}"
+          - "iso_path: {{ iso_path | default('MISSING') }}"
+
+    - name: Debug final disk and hardware types before vmware_guest
+      debug:
+        msg:
+          - "final_disk type: {{ final_disk | type_debug }}"
+          - "final_disk[0].size_gb type: {{ final_disk[0].size_gb | type_debug }}"
+          - "final_hardware type: {{ final_hardware | type_debug }}"
+          - "final_hardware.memory_mb type: {{ final_hardware.memory_mb | type_debug }}"
+          - "final_hardware.num_cpus type: {{ final_hardware.num_cpus | type_debug }}"
+
+    - name: Create new VM on standalone ESXi
+      community.vmware.vmware_guest:
+        hostname: "{{ esxi_hostname }}"
+        username: "{{ esxi_username }}"
+        password: "{{ esxi_password }}"
+        validate_certs: "{{ validate_certs }}"
+        datacenter: ha-datacenter
+        folder: "/"
+        name: "{{ vm_name }}"
+        state: poweredon
+        guest_id: "{{ guest_os }}"
+        disk: "{{ final_disk }}"
+        hardware: "{{ final_hardware }}"
+        networks:
+          - name: "{{ network }}"
+        
+      register: result
+
+    - name: Show VM creation result
+      debug:
+        var: result

@@ -1,0 +1,7 @@
+---
+- name: Test WinRM connection to Windows host
+  hosts: all
+  gather_facts: no
+  tasks:
+    - name: Try WinRM connection
+      ansible.windows.win_ping:

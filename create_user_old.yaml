@@ -1,0 +1,29 @@
+---
+- name: Create AD User with random password (logged)
+  hosts: all
+  gather_facts: no
+  vars:
+    username: "testuser124"  # Change for each new user!
+    password: "{{ lookup('password', '/dev/null length=14 chars=ascii_letters,digits') ~ '!' }}"
+    ou: "CN=Users,DC=zain-lab,DC=local"
+
+  tasks:
+    - name: Log generated password for review
+      debug:
+        msg:
+          - "username: {{ username }}"
+          - "password: {{ password }}"
+          - "ou: {{ ou }}"
+
+    - name: Create AD user with random password
+      microsoft.ad.user:
+        name: "{{ username }}"
+        upn: "{{ username }}@zain-lab.local"
+        password: "{{ password }}"
+        path: "{{ ou }}"
+        state: present
+      register: ad_user
+
+    - name: Show module result
+      debug:
+        var: ad_user

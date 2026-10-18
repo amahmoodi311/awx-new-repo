@@ -1,0 +1,38 @@
+---
+- name: Create a simple VM on ESXi
+  hosts: localhost
+  gather_facts: no
+
+  vars:
+    esxi_hostname: "esxi.zain-lab.local"
+    esxi_username: "root"
+    esxi_password: "P@ssw0rd"
+    validate_certs: false
+
+  tasks:
+    - name: Create test VM with static values
+      community.vmware.vmware_guest:
+        hostname: "{{ esxi_hostname }}"
+        username: "{{ esxi_username }}"
+        password: "{{ esxi_password }}"
+        validate_certs: "{{ validate_certs }}"
+        datacenter: ha-datacenter
+        folder: /
+        name: "simple-test-vm"
+        state: poweredon
+        guest_id: "ubuntu64Guest"
+        disk:
+          - size_gb: 20
+            type: thin
+            datastore: "datastore1"
+        hardware:
+          memory_mb: 2048
+          num_cpus: 1
+        networks:
+          - name: "VM Network"
+        
+      register: simple_vm_result
+
+    - name: Show simple VM creation result
+      debug:
+        var: simple_vm_result

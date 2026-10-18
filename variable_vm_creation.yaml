@@ -1,0 +1,39 @@
+---
+- name: Create a VM with variables on ESXi
+  hosts: localhost
+  gather_facts: no
+
+  vars:
+    esxi_hostname: "esxi.zain-lab.local"
+    esxi_username: "root"
+    esxi_password: "P@ssw0rd"
+    validate_certs: false
+
+    
+
+  tasks:
+    - name: Create VM with variable values
+      community.vmware.vmware_guest:
+        hostname: "{{ esxi_hostname }}"
+        username: "{{ esxi_username }}"
+        password: "{{ esxi_password }}"
+        validate_certs: "{{ validate_certs }}"
+        datacenter: ha-datacenter
+        folder: /
+        name: "{{ vm_name }}"
+        state: poweredon
+        guest_id: "{{ vm_guest_id }}"
+        disk:
+          - size_gb: "{{ vm_disk_gb }}"
+            type: thin
+            datastore: "{{ vm_datastore }}"
+        hardware:
+          memory_mb: "{{ vm_memory_mb }}"
+          num_cpus: "{{ vm_cpu }}"
+        networks:
+          - name: "{{ vm_network }}"
+      register: variable_vm_result
+
+    - name: Show variable VM creation result
+      debug:
+        var: variable_vm_result
