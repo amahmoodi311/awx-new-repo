@@ -1,0 +1,12 @@
+---
+- name: AWX pipeline test (no target needed)
+  hosts: localhost
+  gather_facts: no
+  tasks:
+    - name: Confirm AWX can run a playbook from Git
+      ansible.builtin.debug:
+        msg: "AWX ran this playbook from the Git project"
+
+    - name: Show which required collections are available
+      ansible.builtin.debug:
+        msg: "{{ lookup('ansible.builtin.pipe', 'ansible-galaxy collection list | grep -e vmware -e microsoft.ad -e community.general -e ansible.windows || true') }}"
