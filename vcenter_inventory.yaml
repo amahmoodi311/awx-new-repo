@@ -1,0 +1,114 @@
+---
+# Collect an inventory from vCenter (read-only - nothing is changed).
+#
+# Collects: vCenter version, all VMs, datastores, and the ESXi hosts that run VMs.
+# Prints a summary plus CSV tables in the job output.
+#
+# Login: attach the built-in AWX credential type "VMware vCenter" to the job
+# template. It supplies the vCenter address, username and password to the
+# modules automatically, so nothing secret is stored in this file.
+#
+# Optional extra variables:
+#   vcenter_validate_certs: true     (default false - lab vCenters are usually self-signed)
+#   vcenter_port: 8989               (default 443 - only needed for a non-standard port, e.g. a simulator)
+#   vcenter_datacenter: DC1          (only needed if the vCenter has no VMs yet)
+#   collect_host_details: false      (skip the per-host query; default true)
+- name: Collect vCenter inventory
+  hosts: localhost
+  gather_facts: false
+
+  vars:
+    validate_certs: "{{ vcenter_validate_certs | default(false) | bool }}"
+    bytes_per_gb: 1073741824
+
+  tasks:
+    - name: Get the vCenter version
+      community.vmware.vmware_about_info:
+        validate_certs: "{{ validate_certs }}"
+        port: "{{ vcenter_port | default(omit) }}"
+      register: about
+
+    - name: Get all virtual machines
+      community.vmware.vmware_vm_info:
+        validate_certs: "{{ validate_certs }}"
+        port: "{{ vcenter_port | default(omit) }}"
+        vm_type: vm
+        show_allocated: true
+      register: vm_info
+
+    - name: Work out the datacenters and ESXi hosts in use
+      ansible.builtin.set_fact:
+        vm_list: "{{ vm_info.virtual_machines }}"
+        dc_names: >-
+          {{ [vcenter_datacenter] if vcenter_datacenter is defined
+             else (vm_info.virtual_machines | map(attribute='datacenter') | select | unique | list) }}
+        esxi_hosts: "{{ vm_info.virtual_machines | map(attribute='esxi_hostname') | select | unique | list }}"
+
+    - name: Get datastores for each datacenter
+      community.vmware.vmware_datastore_info:
+        validate_certs: "{{ validate_certs }}"
+        port: "{{ vcenter_port | default(omit) }}"
+        datacenter: "{{ item }}"
+      loop: "{{ dc_names }}"
+      register: ds_info
+
+    - name: Get details of each ESXi host that runs VMs
+      community.vmware.vmware_host_facts:
+        validate_certs: "{{ validate_certs }}"
+        port: "{{ vcenter_port | default(omit) }}"
+        esxi_hostname: "{{ item }}"
+      loop: "{{ esxi_hosts }}"
+      register: host_info
+      ignore_errors: true
+      when: collect_host_details | default(true) | bool
+
+    - name: Build the VM table
+      ansible.builtin.set_fact:
+        vm_csv: |-
+          name,power_state,ip_address,guest_os,cpu,memory_mb,storage_gb,datacenter,cluster,esxi_host,folder
+          {% for vm in vm_list | sort(attribute='guest_name') %}
+          "{{ vm.guest_name | replace('"', '""') }}",{{ vm.power_state }},{{ vm.ip_address | default('', true) }},"{{ vm.guest_fullname | default('', true) | replace('"', '""') }}",{{ (vm.allocated | default({})).cpu | default('') }},{{ (vm.allocated | default({})).memory | default('') }},{{ (((vm.allocated | default({})).storage | default(0)) / bytes_per_gb) | round(1) }},{{ vm.datacenter | default('', true) }},{{ vm.cluster | default('', true) }},{{ vm.esxi_hostname | default('', true) }},"{{ vm.folder | default('', true) | replace('"', '""') }}"
+          {% endfor %}
+
+    - name: Build the datastore table
+      ansible.builtin.set_fact:
+        ds_csv: |-
+          name,type,capacity_gb,free_gb,used_percent,accessible,maintenance_mode
+          {% for r in ds_info.results | default([]) %}
+          {% for ds in r.datastores | default([]) | sort(attribute='name') %}
+          "{{ ds.name | replace('"', '""') }}",{{ ds.type | default('') }},{{ (ds.capacity / bytes_per_gb) | round(1) }},{{ (ds.freeSpace / bytes_per_gb) | round(1) }},{{ (((ds.capacity - ds.freeSpace) / ds.capacity) * 100) | round(1) if ds.capacity else 0 }},{{ ds.accessible | default('') }},{{ ds.maintenanceMode | default('') }}
+          {% endfor %}
+          {% endfor %}
+
+    - name: Build the ESXi host table
+      ansible.builtin.set_fact:
+        host_csv: |-
+          name,version,build,cpu_cores,memory_mb,vendor,model,uptime_days
+          {% for r in host_info.results | default([]) if r.ansible_facts is defined %}
+          {% set f = r.ansible_facts %}
+          "{{ r.item }}",{{ f.ansible_distribution_version | default('') }},{{ f.ansible_distribution_build | default('') }},{{ f.ansible_processor_cores | default('') }},{{ f.ansible_memtotal_mb | default('') }},"{{ f.ansible_system_vendor | default('') }}","{{ f.ansible_product_name | default('') }}",{{ ((f.ansible_uptime | default(0)) / 86400) | round(1) }}
+          {% endfor %}
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - "vCenter: {{ about.about_info.product_full_name }}"
+          - "Virtual machines: {{ vm_list | length }}"
+          - "  powered on: {{ vm_list | selectattr('power_state', 'equalto', 'poweredOn') | list | length }}"
+          - "  powered off: {{ vm_list | selectattr('power_state', 'equalto', 'poweredOff') | list | length }}"
+          - "ESXi hosts running VMs: {{ esxi_hosts | length }}"
+          - "Datacenters: {{ dc_names | join(', ') }}"
+          - "ESXi hosts that could not be queried (check permissions): {{ (host_info.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | list) or 'none' }}"
+
+    - name: VM inventory (CSV)
+      ansible.builtin.debug:
+        msg: "{{ vm_csv.splitlines() }}"
+
+    - name: Datastore inventory (CSV)
+      ansible.builtin.debug:
+        msg: "{{ ds_csv.splitlines() }}"
+
+    - name: ESXi host inventory (CSV)
+      ansible.builtin.debug:
+        msg: "{{ host_csv.splitlines() }}"
+      when: collect_host_details | default(true) | bool
