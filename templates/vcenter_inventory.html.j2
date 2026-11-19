@@ -1,0 +1,279 @@
+{#- vCenter inventory page. Rendered by vcenter_inventory.yaml. Self-contained: no external files. -#}
+{%- macro size(gb) -%}
+{%- if gb >= 1024 -%}{{ (gb / 1024) | round(2) }} TB{%- else -%}{{ gb | round(1) }} GB{%- endif -%}
+{%- endmacro -%}
+{%- macro mem(mb) -%}
+{%- if mb >= 1024 -%}{{ size(mb / 1024) }}{%- else -%}{{ mb | round | int }} MB{%- endif -%}
+{%- endmacro -%}
+{%- set title = report_title | default('vCenter Inventory') -%}
+{%- set vms = vm_list | sort(attribute='guest_name') -%}
+{%- set n_total = vms | length -%}
+{%- set n_on = vms | selectattr('power_state', 'equalto', 'poweredOn') | list | length -%}
+{%- set n_off = vms | selectattr('power_state', 'equalto', 'poweredOff') | list | length -%}
+{%- set ns = namespace(cpu=0, mem=0, sto=0) -%}
+{%- for vm in vms -%}
+{%- set a = vm.allocated | default({}, true) -%}
+{%- set ns.cpu = ns.cpu + (a.get('cpu') or 0) -%}
+{%- set ns.mem = ns.mem + (a.get('memory') or 0) -%}
+{%- set ns.sto = ns.sto + (a.get('storage') or 0) -%}
+{%- endfor -%}
+{%- set host_details = [] -%}
+{%- for r in host_info.results | default([]) if r.ansible_facts is defined -%}
+{%- set _ = host_details.append(r) -%}
+{%- endfor -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title | e }}</title>
+<style>
+:root {
+  --navy: #0a2540; --navy-2: #123a63; --blue: #1d5fa8; --blue-soft: #e6eef8;
+  --bg: #f3f6fa; --card: #ffffff; --line: #d7e0ea; --text: #0f1f33; --muted: #5a6b80;
+  --on-bg: #e1f3e8; --on-fg: #14693f; --off-bg: #e9edf2; --off-fg: #465366;
+  --warn-bg: #fdf1d6; --warn-fg: #7a5200; --crit-bg: #fbe3e1; --crit-fg: #9b1c14;
+  --bar-ok: #2e8b57; --bar-warn: #d49a1a; --bar-crit: #c8372d; --track: #e3e9f0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --blue: #6aa8ee; --blue-soft: #173352; --bg: #0b1522; --card: #112033; --line: #25384f;
+    --text: #e6edf5; --muted: #93a4b8; --on-bg: #14382a; --on-fg: #7fd6a4;
+    --off-bg: #243244; --off-fg: #b4c1d1; --warn-bg: #3d3010; --warn-fg: #f0c869;
+    --crit-bg: #40201e; --crit-fg: #f3a39d; --track: #25384f;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+header { background: linear-gradient(135deg, var(--navy), var(--navy-2)); color: #fff; padding: 28px 16px 24px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
+header .wrap { padding: 0; }
+header h1 { margin: 0 0 6px; font-size: 26px; font-weight: 650; letter-spacing: .2px; }
+header p { margin: 0; color: #c5d6ea; font-size: 14px; }
+header .meta { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: #dbe7f5; }
+header .meta b { color: #fff; font-weight: 600; }
+nav { background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+nav .wrap { display: flex; gap: 4px; padding: 0 16px; overflow-x: auto; }
+nav a { padding: 12px 14px; color: var(--muted); text-decoration: none; font-weight: 550; white-space: nowrap;
+  border-bottom: 3px solid transparent; }
+nav a:hover, nav a:focus-visible { color: var(--blue); border-bottom-color: var(--blue); outline: none; }
+main { padding: 22px 0 40px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 26px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.card .k { color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: .6px; }
+.card .v { font-size: 28px; font-weight: 650; color: var(--navy-2); line-height: 1.2; margin-top: 4px; }
+.card .s { color: var(--muted); font-size: 13px; margin-top: 2px; }
+@media (prefers-color-scheme: dark) { .card .v { color: #cfe2f8; } }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 24px; overflow: hidden; }
+section > .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 14px 16px; border-bottom: 1px solid var(--line); }
+section h2 { margin: 0; font-size: 18px; color: var(--navy-2); }
+@media (prefers-color-scheme: dark) { section h2 { color: #cfe2f8; } }
+.tools { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+input[type=search] { font: inherit; padding: 7px 10px; min-width: 220px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; }
+input[type=search]:focus { outline: 2px solid var(--blue); outline-offset: 1px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 9px 14px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { background: var(--blue-soft); color: var(--navy-2); font-weight: 600; font-size: 12.5px; text-transform: uppercase;
+  letter-spacing: .5px; cursor: pointer; user-select: none; position: sticky; top: 0; }
+@media (prefers-color-scheme: dark) { th { color: #cfe2f8; } }
+th:hover { filter: brightness(.97); }
+th[aria-sort=ascending]::after { content: " \25B2"; font-size: 10px; }
+th[aria-sort=descending]::after { content: " \25BC"; font-size: 10px; }
+tbody tr:hover { background: var(--blue-soft); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.name { font-weight: 600; }
+td.muted, .muted { color: var(--muted); }
+.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+.badge.on { background: var(--on-bg); color: var(--on-fg); }
+.badge.off { background: var(--off-bg); color: var(--off-fg); }
+.badge.other { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.crit { background: var(--crit-bg); color: var(--crit-fg); }
+.usage { display: flex; align-items: center; gap: 10px; min-width: 170px; }
+.track { flex: 1; height: 9px; background: var(--track); border-radius: 5px; overflow: hidden; }
+.track span { display: block; height: 100%; border-radius: 5px; }
+.track .ok { background: var(--bar-ok); } .track .warn { background: var(--bar-warn); } .track .crit { background: var(--bar-crit); }
+.usage b { min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+.note { padding: 12px 16px; background: var(--warn-bg); color: var(--warn-fg); font-size: 14px; border-bottom: 1px solid var(--line); }
+.empty { padding: 22px 16px; color: var(--muted); }
+footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 6px 16px 30px; }
+@media (max-width: 600px) { header h1 { font-size: 21px; } .card .v { font-size: 24px; } input[type=search] { min-width: 0; width: 100%; } .tools { width: 100%; } }
+@media print { nav, input[type=search] { display: none; } body { background: #fff; } section, .card { break-inside: avoid; } header { color: #000; background: #fff; border-bottom: 2px solid #000; } header p, header .meta, header .meta b { color: #000; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>{{ title | e }}</h1>
+    <p>{{ about.about_info.product_full_name | default('vCenter') | e }}</p>
+    <div class="meta">
+      <span>Generated: <b>{{ now(utc=true).strftime('%Y-%m-%d %H:%M') }} UTC</b></span>
+      <span>Datacenters: <b>{{ ((dc_names | join(', ')) or '-') | e }}</b></span>
+    </div>
+  </div>
+</header>
+<nav aria-label="Sections"><div class="wrap">
+  <a href="#vms">Virtual machines</a><a href="#hosts">ESXi hosts</a><a href="#datastores">Datastores</a>
+</div></nav>
+<main><div class="wrap">
+
+  <div class="cards">
+    <div class="card"><div class="k">Virtual machines</div><div class="v">{{ n_total }}</div>
+      <div class="s">{{ n_on }} on &middot; {{ n_off }} off{% if n_total - n_on - n_off > 0 %} &middot; {{ n_total - n_on - n_off }} other{% endif %}</div></div>
+    <div class="card"><div class="k">ESXi hosts</div><div class="v">{{ esxi_hosts | length }}</div><div class="s">running VMs</div></div>
+    <div class="card"><div class="k">Datastores</div><div class="v">{{ ds_list | length }}</div><div class="s">{{ size((ds_list | map(attribute='capacity') | sum) / bytes_per_gb) }} total</div></div>
+    <div class="card"><div class="k">Allocated vCPU</div><div class="v">{{ ns.cpu }}</div><div class="s">across all VMs</div></div>
+    <div class="card"><div class="k">Allocated memory</div><div class="v">{{ mem(ns.mem) }}</div><div class="s">across all VMs</div></div>
+    <div class="card"><div class="k">Allocated storage</div><div class="v">{{ size(ns.sto / bytes_per_gb) }}</div><div class="s">across all VMs</div></div>
+  </div>
+
+  <section id="vms">
+    <div class="head"><h2>Virtual machines</h2>
+      <div class="tools"><span class="count" data-for="vmTable"></span>
+        <input type="search" placeholder="Filter virtual machines..." aria-label="Filter virtual machines" data-filter="vmTable"></div></div>
+{% if vms %}
+    <div class="scroll"><table class="sortable" id="vmTable">
+      <thead><tr><th>Name</th><th>Power</th><th>IP address</th><th>Guest OS</th><th class="num">vCPU</th><th class="num">Memory</th><th class="num">Storage</th><th>Cluster</th><th>ESXi host</th><th>Folder</th></tr></thead>
+      <tbody>
+{% for vm in vms %}
+{% set a = vm.allocated | default({}, true) %}
+{% set ps = vm.power_state | default('unknown') %}
+        <tr>
+          <td class="name">{{ vm.guest_name | e }}</td>
+          <td><span class="badge {{ 'on' if ps == 'poweredOn' else 'off' if ps == 'poweredOff' else 'other' }}">{{ 'On' if ps == 'poweredOn' else 'Off' if ps == 'poweredOff' else ps | e }}</span></td>
+          <td>{{ (vm.ip_address or '-') | e }}</td>
+          <td>{{ (vm.guest_fullname or '-') | e }}</td>
+          <td class="num" data-v="{{ a.get('cpu') or 0 }}">{{ a.get('cpu') if a.get('cpu') is not none and a.get('cpu') != '' else '-' }}</td>
+          <td class="num" data-v="{{ a.get('memory') or 0 }}">{{ mem(a.get('memory')) if a.get('memory') else '-' }}</td>
+          <td class="num" data-v="{{ a.get('storage') or 0 }}">{{ size(a.get('storage') / bytes_per_gb) if a.get('storage') else '-' }}</td>
+          <td>{{ (vm.cluster or '-') | e }}</td>
+          <td>{{ (vm.esxi_hostname or '-') | e }}</td>
+          <td class="muted">{{ (vm.folder or '-') | e }}</td>
+        </tr>
+{% endfor %}
+      </tbody></table></div>
+{% else %}
+    <div class="empty">No virtual machines were found.</div>
+{% endif %}
+  </section>
+
+  <section id="hosts">
+    <div class="head"><h2>ESXi hosts</h2>
+      <div class="tools"><span class="count" data-for="hostTable"></span></div></div>
+{% if hosts_failed | default([]) %}
+    <div class="note">Details could not be read for: {{ hosts_failed | join(', ') | e }}. This is usually a permissions problem on the vCenter account.</div>
+{% endif %}
+{% if host_details %}
+    <div class="scroll"><table class="sortable" id="hostTable">
+      <thead><tr><th>Host</th><th>ESXi version</th><th>Build</th><th>Hardware</th><th class="num">CPU cores</th><th class="num">Memory</th><th class="num">Uptime</th></tr></thead>
+      <tbody>
+{% for r in host_details %}
+{% set f = r.ansible_facts %}
+        <tr>
+          <td class="name">{{ r.item | e }}</td>
+          <td>{{ (f.ansible_distribution_version or '-') | e }}</td>
+          <td>{{ (f.ansible_distribution_build or '-') | e }}</td>
+          <td>{{ (((f.ansible_system_vendor | default('')) ~ ' ' ~ (f.ansible_product_name | default(''))) | trim or '-') | e }}</td>
+          <td class="num" data-v="{{ f.ansible_processor_cores or 0 }}">{{ f.ansible_processor_cores or '-' }}</td>
+          <td class="num" data-v="{{ f.ansible_memtotal_mb or 0 }}">{{ mem(f.ansible_memtotal_mb) if f.ansible_memtotal_mb else '-' }}</td>
+          <td class="num" data-v="{{ f.ansible_uptime or 0 }}">{{ ((f.ansible_uptime | default(0)) / 86400) | round(1) }} days</td>
+        </tr>
+{% endfor %}
+      </tbody></table></div>
+{% elif esxi_hosts %}
+    <div class="note">Detailed host information was not collected. Hosts that run virtual machines:</div>
+    <div class="scroll"><table class="sortable" id="hostTable">
+      <thead><tr><th>Host</th><th class="num">Virtual machines</th></tr></thead>
+      <tbody>
+{% for h in esxi_hosts | sort %}
+        <tr><td class="name">{{ h | e }}</td><td class="num" data-v="{{ vms | selectattr('esxi_hostname', 'equalto', h) | list | length }}">{{ vms | selectattr('esxi_hostname', 'equalto', h) | list | length }}</td></tr>
+{% endfor %}
+      </tbody></table></div>
+{% else %}
+    <div class="empty">No ESXi hosts were found.</div>
+{% endif %}
+  </section>
+
+  <section id="datastores">
+    <div class="head"><h2>Datastores</h2>
+      <div class="tools"><span class="count" data-for="dsTable"></span></div></div>
+{% if ds_list %}
+    <div class="scroll"><table class="sortable" id="dsTable">
+      <thead><tr><th>Name</th><th>Type</th><th class="num">Capacity</th><th class="num">Free</th><th>Usage</th><th>Status</th></tr></thead>
+      <tbody>
+{% for ds in ds_list | sort(attribute='name') %}
+{% set pct = (((ds.capacity - ds.freeSpace) / ds.capacity) * 100) | round(1) if ds.capacity else 0 %}
+        <tr>
+          <td class="name">{{ ds.name | e }}</td>
+          <td>{{ (ds.type or '-') | e }}</td>
+          <td class="num" data-v="{{ ds.capacity or 0 }}">{{ size((ds.capacity or 0) / bytes_per_gb) }}</td>
+          <td class="num" data-v="{{ ds.freeSpace or 0 }}">{{ size((ds.freeSpace or 0) / bytes_per_gb) }}</td>
+          <td data-v="{{ pct }}"><div class="usage"><div class="track" role="img" aria-label="{{ pct }} percent used"><span class="{{ 'ok' if pct < 70 else 'warn' if pct < 85 else 'crit' }}" style="width: {{ [pct, 100] | min }}%"></span></div><b>{{ pct }}%</b></div></td>
+          <td>{% if ds.accessible is defined and not ds.accessible %}<span class="badge crit">Inaccessible</span>{% elif ds.maintenanceMode is defined and ds.maintenanceMode != 'normal' %}<span class="badge other">{{ ds.maintenanceMode | e }}</span>{% else %}<span class="badge on">Healthy</span>{% endif %}</td>
+        </tr>
+{% endfor %}
+      </tbody></table></div>
+{% else %}
+    <div class="empty">No datastores were found.</div>
+{% endif %}
+  </section>
+
+</div></main>
+<footer>Collected from vCenter by Ansible (read-only). Click a column heading to sort.</footer>
+
+<script>
+(function () {
+  function cellValue(row, i) {
+    var c = row.children[i];
+    return c.hasAttribute('data-v') ? c.getAttribute('data-v') : c.textContent.trim();
+  }
+  document.querySelectorAll('table.sortable').forEach(function (table) {
+    var heads = table.querySelectorAll('th');
+    heads.forEach(function (th, i) {
+      th.tabIndex = 0;
+      function sort() {
+        var asc = th.getAttribute('aria-sort') !== 'ascending';
+        heads.forEach(function (h) { h.removeAttribute('aria-sort'); });
+        th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
+        var body = table.tBodies[0];
+        var rows = Array.prototype.slice.call(body.rows);
+        rows.sort(function (a, b) {
+          var x = cellValue(a, i), y = cellValue(b, i);
+          var nx = parseFloat(x), ny = parseFloat(y);
+          var r = (!isNaN(nx) && !isNaN(ny) && String(nx) === x && String(ny) === y)
+            ? nx - ny : x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' });
+          return asc ? r : -r;
+        });
+        rows.forEach(function (r) { body.appendChild(r); });
+      }
+      th.addEventListener('click', sort);
+      th.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); } });
+    });
+  });
+  function updateCount(id) {
+    var t = document.getElementById(id); if (!t) return;
+    var rows = t.tBodies[0].rows, shown = 0;
+    for (var i = 0; i < rows.length; i++) { if (rows[i].style.display !== 'none') shown++; }
+    document.querySelectorAll('.count[data-for="' + id + '"]').forEach(function (el) {
+      el.textContent = shown === rows.length ? rows.length + ' total' : shown + ' of ' + rows.length;
+    });
+  }
+  ['vmTable', 'hostTable', 'dsTable'].forEach(updateCount);
+  document.querySelectorAll('input[data-filter]').forEach(function (box) {
+    var id = box.getAttribute('data-filter');
+    box.addEventListener('input', function () {
+      var q = box.value.toLowerCase();
+      Array.prototype.forEach.call(document.getElementById(id).tBodies[0].rows, function (r) {
+        r.style.display = r.textContent.toLowerCase().indexOf(q) === -1 ? 'none' : '';
+      });
+      updateCount(id);
+    });
+  });
+})();
+</script>
+</body>
+</html>
