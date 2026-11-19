@@ -1,8 +1,9 @@
 ---
-# Collect an inventory from vCenter (read-only - nothing is changed).
+# Collect an inventory from vCenter (read-only - nothing in vCenter is changed).
 #
 # Collects: vCenter version, all VMs, datastores, and the ESXi hosts that run VMs.
-# Prints a summary plus CSV tables in the job output.
+# Builds a self-contained HTML page (templates/vcenter_inventory.html.j2) and, when
+# web_host is set, copies it to that web server. Also prints a summary in the job log.
 #
 # Login: attach the built-in AWX credential type "VMware vCenter" to the job
 # template. It supplies the vCenter address, username and password to the
@@ -13,6 +14,13 @@
 #   vcenter_port: 8989               (default 443 - only needed for a non-standard port, e.g. a simulator)
 #   vcenter_datacenter: DC1          (only needed if the vCenter has no VMs yet)
 #   collect_host_details: false      (skip the per-host query; default true)
+#   print_csv: true                  (also print the CSV tables in the job log; default false)
+#
+# Publishing the page (optional - without web_host the page is built but not published):
+#   web_host: 192.168.1.10           (server that hosts the page; attach an SSH credential)
+#   report_dest: /var/www/vcenter-inventory/index.html   (default shown)
+#   web_become: true                 (use sudo on the web host; default false)
+#   report_title: "Customer vCenter Inventory"            (default "vCenter Inventory")
 - name: Collect vCenter inventory
   hosts: localhost
   gather_facts: false
@@ -20,6 +28,8 @@
   vars:
     validate_certs: "{{ vcenter_validate_certs | default(false) | bool }}"
     bytes_per_gb: 1073741824
+    report_tmp: /tmp/vcenter_inventory.html
+    report_dest_path: "{{ report_dest | default('/var/www/vcenter-inventory/index.html') }}"
 
   tasks:
     - name: Get the vCenter version
@@ -62,31 +72,25 @@
       ignore_errors: true
       when: collect_host_details | default(true) | bool
 
-    - name: Build the VM table
+    - name: Collect the datastores and failed hosts into lists
+      ansible.builtin.set_fact:
+        ds_list: "{{ ds_info.results | default([]) | map(attribute='datastores') | map('default', []) | flatten }}"
+        hosts_failed: "{{ host_info.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | list }}"
+
+    - name: Build the VM table (CSV)
       ansible.builtin.set_fact:
         vm_csv: |-
           name,power_state,ip_address,guest_os,cpu,memory_mb,storage_gb,datacenter,cluster,esxi_host,folder
           {% for vm in vm_list | sort(attribute='guest_name') %}
-          "{{ vm.guest_name | replace('"', '""') }}",{{ vm.power_state }},{{ vm.ip_address | default('', true) }},"{{ vm.guest_fullname | default('', true) | replace('"', '""') }}",{{ (vm.allocated | default({})).cpu | default('') }},{{ (vm.allocated | default({})).memory | default('') }},{{ (((vm.allocated | default({})).storage | default(0)) / bytes_per_gb) | round(1) }},{{ vm.datacenter | default('', true) }},{{ vm.cluster | default('', true) }},{{ vm.esxi_hostname | default('', true) }},"{{ vm.folder | default('', true) | replace('"', '""') }}"
+          "{{ vm.guest_name | replace('"', '""') }}",{{ vm.power_state }},{{ vm.ip_address | default('', true) }},"{{ vm.guest_fullname | default('', true) | replace('"', '""') }}",{{ (vm.allocated | default({}, true)).get('cpu') | default('', true) }},{{ (vm.allocated | default({}, true)).get('memory') | default('', true) }},{{ (((vm.allocated | default({}, true)).get('storage') | default(0, true)) / bytes_per_gb) | round(1) }},{{ vm.datacenter | default('', true) }},{{ vm.cluster | default('', true) }},{{ vm.esxi_hostname | default('', true) }},"{{ vm.folder | default('', true) | replace('"', '""') }}"
           {% endfor %}
 
-    - name: Build the datastore table
+    - name: Build the datastore table (CSV)
       ansible.builtin.set_fact:
         ds_csv: |-
           name,type,capacity_gb,free_gb,used_percent,accessible,maintenance_mode
-          {% for r in ds_info.results | default([]) %}
-          {% for ds in r.datastores | default([]) | sort(attribute='name') %}
+          {% for ds in ds_list | sort(attribute='name') %}
           "{{ ds.name | replace('"', '""') }}",{{ ds.type | default('') }},{{ (ds.capacity / bytes_per_gb) | round(1) }},{{ (ds.freeSpace / bytes_per_gb) | round(1) }},{{ (((ds.capacity - ds.freeSpace) / ds.capacity) * 100) | round(1) if ds.capacity else 0 }},{{ ds.accessible | default('') }},{{ ds.maintenanceMode | default('') }}
-          {% endfor %}
-          {% endfor %}
-
-    - name: Build the ESXi host table
-      ansible.builtin.set_fact:
-        host_csv: |-
-          name,version,build,cpu_cores,memory_mb,vendor,model,uptime_days
-          {% for r in host_info.results | default([]) if r.ansible_facts is defined %}
-          {% set f = r.ansible_facts %}
-          "{{ r.item }}",{{ f.ansible_distribution_version | default('') }},{{ f.ansible_distribution_build | default('') }},{{ f.ansible_processor_cores | default('') }},{{ f.ansible_memtotal_mb | default('') }},"{{ f.ansible_system_vendor | default('') }}","{{ f.ansible_product_name | default('') }}",{{ ((f.ansible_uptime | default(0)) / 86400) | round(1) }}
           {% endfor %}
 
     - name: Summary
@@ -98,17 +102,46 @@
           - "  powered off: {{ vm_list | selectattr('power_state', 'equalto', 'poweredOff') | list | length }}"
           - "ESXi hosts running VMs: {{ esxi_hosts | length }}"
           - "Datacenters: {{ dc_names | join(', ') }}"
-          - "ESXi hosts that could not be queried (check permissions): {{ (host_info.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | list) or 'none' }}"
+          - "Datastores: {{ ds_list | length }}"
+          - "ESXi hosts that could not be queried (check permissions): {{ hosts_failed or 'none' }}"
 
     - name: VM inventory (CSV)
       ansible.builtin.debug:
         msg: "{{ vm_csv.splitlines() }}"
+      when: print_csv | default(false) | bool
 
     - name: Datastore inventory (CSV)
       ansible.builtin.debug:
         msg: "{{ ds_csv.splitlines() }}"
+      when: print_csv | default(false) | bool
 
-    - name: ESXi host inventory (CSV)
+    - name: Build the HTML page
+      ansible.builtin.template:
+        src: vcenter_inventory.html.j2
+        dest: "{{ report_tmp }}"
+        mode: "0644"
+
+    - name: Make sure the web folder exists on the web server
+      ansible.builtin.file:
+        path: "{{ report_dest_path | dirname }}"
+        state: directory
+        mode: "0755"
+      delegate_to: "{{ web_host }}"
+      become: "{{ web_become | default(false) | bool }}"
+      when: web_host is defined
+
+    - name: Publish the HTML page to the web server
+      ansible.builtin.copy:
+        src: "{{ report_tmp }}"
+        dest: "{{ report_dest_path }}"
+        mode: "0644"
+      delegate_to: "{{ web_host }}"
+      become: "{{ web_become | default(false) | bool }}"
+      when: web_host is defined
+
+    - name: Report where the page is
       ansible.builtin.debug:
-        msg: "{{ host_csv.splitlines() }}"
-      when: collect_host_details | default(true) | bool
+        msg: >-
+          {{ 'Page published to ' ~ web_host ~ ':' ~ report_dest_path
+             if web_host is defined
+             else 'Page was built but NOT published - set the web_host extra variable to publish it.' }}
