@@ -1,493 +1,455 @@
-{#- vCenter inventory dashboard. Rendered by vcenter_inventory.yaml. Self-contained: no external files.
-    Uses the same variables as before: vm_list, ds_list, esxi_hosts, host_info, hosts_failed, dc_names, about, report_title. -#}
-{%- set _hd = [] -%}
-{%- for r in (host_info | default({})).results | default([]) if r.ansible_facts is defined -%}
-{%- set f = r.ansible_facts -%}
-{%- set _ = _hd.append({
-  'name':        (r.item if r.item is string else (r.item.name | default(r.item | string))),
-  'version':     f.ansible_distribution_version | default(''),
-  'build':       f.ansible_distribution_build | default(''),
-  'hardware':    ((f.ansible_system_vendor | default('')) ~ ' ' ~ (f.ansible_product_name | default(''))) | trim,
-  'cores':       f.ansible_processor_cores | default(0),
-  'mem_total_mb': f.ansible_memtotal_mb | default(0),
-  'mem_free_mb': f.ansible_memfree_mb | default(none),
-  'uptime':      f.ansible_uptime | default(0)
+{#- vCenter inventory dashboard. Rendered by vcenter_inventory.yaml. Self-contained: no external files or internet needed. -#}
+{%- set title = report_title | default('vCenter Inventory') -%}
+{%- set refresh_min = report_refresh_minutes | default(60) | int -%}
+{%- set vm_rows = [] -%}
+{%- for vm in vm_list | sort(attribute='guest_name') -%}
+{%- set a = vm.allocated | default({}, true) -%}
+{%- set _ = vm_rows.append({
+  'name': vm.guest_name | default('', true),
+  'power': vm.power_state | default('unknown', true),
+  'ip': vm.ip_address | default('', true),
+  'os': vm.guest_fullname | default('', true),
+  'cpu': a.get('cpu') or 0,
+  'mem_mb': a.get('memory') or 0,
+  'sto_gb': ((a.get('storage') or 0) / bytes_per_gb) | round(2),
+  'dc': vm.datacenter | default('', true),
+  'cluster': vm.cluster | default('', true),
+  'host': vm.esxi_hostname | default('', true),
+  'folder': vm.folder | default('', true)
 }) -%}
 {%- endfor -%}
-{%- set report = {
-  'title':           report_title | default('vCenter Inventory'),
-  'vcenter':         (about | default({})).about_info.product_full_name | default('vCenter'),
-  'version':         '',
-  'datacenters':     dc_names | default([]),
-  'generated':       now(utc=True).strftime('%Y-%m-%dT%H:%M:%SZ'),
-  'refresh_minutes': report_refresh_minutes | default(60),
-  'vms':             vm_list | default([]),
-  'datastores':      ds_list | default([]),
-  'esxi_hosts':      esxi_hosts | default([]),
-  'hosts':           _hd,
-  'hosts_failed':    hosts_failed | default([])
+{%- set ds_rows = [] -%}
+{%- for ds in ds_list | sort(attribute='name') -%}
+{%- set _ = ds_rows.append({
+  'name': ds.name,
+  'type': ds.type | default('', true),
+  'cap_gb': ((ds.capacity | default(0, true)) / bytes_per_gb) | round(2),
+  'free_gb': ((ds.freeSpace | default(0, true)) / bytes_per_gb) | round(2),
+  'accessible': ds.accessible | default(true),
+  'maint': ds.maintenanceMode | default('normal', true)
+}) -%}
+{%- endfor -%}
+{%- set host_rows = [] -%}
+{%- for h in esxi_hosts | sort -%}
+{%- set found = host_info.results | default([]) | selectattr('item', 'equalto', h) | list -%}
+{%- set f = (found[0].ansible_facts if found and found[0].ansible_facts is defined else {}) -%}
+{%- set _ = host_rows.append({
+  'name': h,
+  'failed': h in (hosts_failed | default([])),
+  'version': f.get('ansible_distribution_version') or '',
+  'build': f.get('ansible_distribution_build') or '',
+  'hw': (((f.get('ansible_system_vendor') or '') ~ ' ' ~ (f.get('ansible_product_name') or '')) | trim),
+  'cores': f.get('ansible_processor_cores') or 0,
+  'mem_mb': f.get('ansible_memtotal_mb') or 0,
+  'uptime_days': (((f.get('ansible_uptime') or 0) / 86400) | round(1))
+}) -%}
+{%- endfor -%}
+{%- set payload = {
+  'title': title,
+  'vcenter_host': lookup('ansible.builtin.env', 'VMWARE_HOST') | default('', true),
+  'product': about.about_info.product_full_name | default('', true),
+  'datacenters': dc_names | default([]),
+  'generated': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+  'refresh_min': refresh_min,
+  'details_collected': (host_rows | selectattr('version') | list | length) > 0,
+  'vms': vm_rows,
+  'datastores': ds_rows,
+  'hosts': host_rows
 } -%}
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ report.title }} · {{ report.vcenter }}</title>
+<title>{{ title | e }}</title>
 <style>
-:root{
-  --bg:#070b16;--bg2:#0c1324;--card:#111a2f;--card2:#16213a;--line:#22304d;--text:#e6ecf7;--muted:#8a9ab8;
-  --brand:#4f8cff;--brand2:#22d3ee;--ok:#22c55e;--warn:#f59e0b;--crit:#ef4444;--off:#64748b;--violet:#a78bfa;
-  --shadow:0 10px 30px rgba(0,0,0,.35);--r:16px;
+:root {
+  --bg1: #eef4fb; --bg2: #f7f9fc; --card: #ffffff; --line: #e1e8f0; --text: #0f1f33; --muted: #64748b;
+  --head: #eaf1f9; --blue: #3b6fe0; --accent: #2f6df0; --ok: #16a34a; --warn: #d97706; --crit: #dc2626;
+  --ok-bg: #e3f6ea; --warn-bg: #fdf0d8; --crit-bg: #fde4e2; --info-bg: #e8f0fe; --off-bg: #e8edf3; --off-fg: #475569;
+  --track: #e6ecf3; --shadow: 0 1px 2px rgba(15,31,51,.05), 0 4px 14px rgba(15,31,51,.05);
 }
-[data-theme=light]{
-  --bg:#f3f6fb;--bg2:#e9eef7;--card:#ffffff;--card2:#f6f8fc;--line:#e1e7f0;--text:#0f1b33;--muted:#5d6b85;--shadow:0 8px 24px rgba(15,27,51,.08);
+[data-theme="dark"] {
+  --bg1: #0a1220; --bg2: #0d1726; --card: #111e30; --line: #22334a; --text: #e6edf6; --muted: #94a3b8;
+  --head: #16273d; --blue: #6c93f0; --accent: #5b8def; --ok: #4ade80; --warn: #fbbf24; --crit: #f87171;
+  --ok-bg: #11341f; --warn-bg: #3a2c0d; --crit-bg: #3d1c1b; --info-bg: #16284a; --off-bg: #22334a; --off-fg: #b6c3d4;
+  --track: #22334a; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 14px rgba(0,0,0,.25);
 }
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:Inter,"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;
-  background-image:radial-gradient(1200px 500px at 10% -10%,rgba(79,140,255,.18),transparent 60%),radial-gradient(900px 400px at 100% 0,rgba(34,211,238,.12),transparent 60%);
-  background-attachment:fixed;transition:background-color .3s,color .3s}
-.wrap{max-width:1440px;margin:0 auto;padding:0 28px}
-/* header */
-header{padding:28px 0 18px}
-.top{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:14px}
-.logo{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:linear-gradient(135deg,var(--brand),var(--brand2));box-shadow:0 8px 24px rgba(79,140,255,.45)}
-.logo svg{width:26px;height:26px}
-h1{font-size:24px;font-weight:700;letter-spacing:-.02em}
-.sub{color:var(--muted);font-size:13px;margin-top:3px}
-.sub b{color:var(--text);font-weight:600}
-.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.chip{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:12.5px;color:var(--muted)}
-.chip b{color:var(--text);font-weight:600}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(34,197,94,.6);animation:pulse 2s infinite}
-.dot.stale{background:var(--warn);animation:none}
-@keyframes pulse{70%{box-shadow:0 0 0 8px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
-.btn{cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--text);padding:8px 12px;border-radius:10px;font:inherit;font-size:12.5px;display:inline-flex;align-items:center;gap:6px;transition:.2s}
-.btn:hover{border-color:var(--brand);transform:translateY(-1px)}
-.refresh{height:3px;background:var(--line);border-radius:3px;margin-top:18px;overflow:hidden}
-.refresh i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--brand),var(--brand2));transition:width 1s linear}
-/* kpis */
-.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:16px;margin:22px 0}
-.kpi{position:relative;background:linear-gradient(180deg,var(--card),var(--card2));border:1px solid var(--line);border-radius:var(--r);padding:18px;box-shadow:var(--shadow);overflow:hidden;transition:transform .25s,border-color .25s}
-.kpi:hover{transform:translateY(-3px);border-color:color-mix(in srgb,var(--c) 60%,var(--line))}
-.kpi::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--c)}
-.kpi .ico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--c) 18%,transparent);color:var(--c);margin-bottom:14px}
-.kpi .ico svg{width:19px;height:19px}
-.kpi .lbl{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
-.kpi .val{font-size:30px;font-weight:700;letter-spacing:-.03em;margin:4px 0 6px;font-variant-numeric:tabular-nums}
-.kpi .val small{font-size:15px;color:var(--muted);font-weight:600;margin-left:3px}
-.kpi .foot{font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap}
-.kpi .foot .g{color:var(--ok)}.kpi .foot .r{color:var(--off)}
-.mini{height:5px;border-radius:5px;background:var(--line);margin-top:10px;overflow:hidden}
-.mini i{display:block;height:100%;width:0;border-radius:5px;background:var(--c);transition:width 1.2s cubic-bezier(.2,.8,.2,1)}
-/* tabs */
-.tabs{display:flex;gap:4px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:14px;width:max-content;position:relative;margin-bottom:18px;max-width:100%;overflow:auto}
-.tab{position:relative;z-index:1;border:0;background:none;color:var(--muted);font:inherit;font-size:13.5px;font-weight:600;padding:9px 16px;border-radius:10px;cursor:pointer;display:flex;gap:8px;align-items:center;white-space:nowrap;transition:color .2s}
-.tab.on{color:#fff}
-.tab .n{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--line);color:var(--text)}
-.tab.on .n{background:rgba(255,255,255,.22);color:#fff}
-.ind{position:absolute;top:5px;bottom:5px;border-radius:10px;background:linear-gradient(135deg,var(--brand),#3b6fe0);box-shadow:0 6px 18px rgba(79,140,255,.4);transition:all .35s cubic-bezier(.3,.9,.3,1)}
-.panel{display:none}.panel.on{display:block;animation:fade .45s ease}
-@keyframes fade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-/* cards */
-.grid{display:grid;gap:16px}
-.g3{grid-template-columns:1fr 1.25fr 1.25fr}
-.g2{grid-template-columns:1fr 1fr}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
-.card h3{font-size:14.5px;font-weight:650;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
-.card h3 span{font-size:12px;color:var(--muted);font-weight:500}
-.body{padding:18px}
-/* donut */
-.donut{display:flex;align-items:center;gap:22px}
-.donut svg{width:150px;height:150px;flex:none;transform:rotate(-90deg)}
-.donut circle{fill:none;stroke-width:16;transition:stroke-dasharray 1.2s cubic-bezier(.2,.8,.2,1)}
-.dc{position:relative}
-.dc .ctr{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
-.dc .ctr b{font-size:26px}.dc .ctr span{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
-.legend{display:grid;gap:10px;flex:1}
-.legend div{display:flex;align-items:center;gap:8px;font-size:13px}
-.legend i{width:10px;height:10px;border-radius:3px}
-.legend b{margin-left:auto;font-variant-numeric:tabular-nums}
-/* bars */
-.bars{display:grid;gap:13px}
-.bar .t{display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;gap:8px}
-.bar .t span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
-.bar .t span:last-child{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.track{height:9px;border-radius:9px;background:var(--line);overflow:hidden}
-.track i{display:block;height:100%;width:0;border-radius:9px;transition:width 1.2s cubic-bezier(.2,.8,.2,1)}
-/* insights */
-.ins{display:grid;gap:10px}
-.in{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--card2);border:1px solid var(--line);border-left:3px solid var(--c);font-size:13px}
-.in svg{width:18px;height:18px;color:var(--c);flex:none;margin-top:1px}
-.in b{display:block;margin-bottom:2px}
-.in p{color:var(--muted);font-size:12.5px}
-/* tables */
-.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--line)}
-.search{flex:1;min-width:220px;position:relative}
-.search input{width:100%;padding:10px 12px 10px 36px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--text);font:inherit;font-size:13px;outline:none;transition:border-color .2s,box-shadow .2s}
-.search input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(79,140,255,.2)}
-.search svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted)}
-.seg{display:flex;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:3px}
-.seg button{border:0;background:none;color:var(--muted);font:inherit;font-size:12.5px;font-weight:600;padding:6px 11px;border-radius:7px;cursor:pointer}
-.seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 4px rgba(0,0,0,.2)}
-.tw{overflow:auto;max-height:640px}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th{position:sticky;top:0;background:var(--card2);color:var(--muted);text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;font-weight:650;padding:12px 16px;cursor:pointer;user-select:none;white-space:nowrap;border-bottom:1px solid var(--line);z-index:1}
-th:hover{color:var(--text)}
-th.num,td.num{text-align:right}
-th .ar{opacity:.35;margin-left:4px;font-size:10px}
-th.s .ar{opacity:1;color:var(--brand)}
-td{padding:12px 16px;border-bottom:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
-tbody tr{transition:background .15s;animation:row .4s ease both}
-tbody tr:hover{background:color-mix(in srgb,var(--brand) 7%,transparent)}
-@keyframes row{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
-td.nm{font-weight:650}
-td .muted,.muted{color:var(--muted)}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:650}
-.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
-.p-on{color:var(--ok);background:rgba(34,197,94,.12)}
-.p-off{color:var(--off);background:rgba(100,116,139,.15)}
-.p-suspended,.p-warn{color:var(--warn);background:rgba(245,158,11,.13)}
-.p-crit{color:var(--crit);background:rgba(239,68,68,.13)}
-.tag{display:inline-block;padding:2px 8px;border-radius:6px;background:var(--bg2);border:1px solid var(--line);font-size:12px;color:var(--muted)}
-.cell-bar{display:flex;align-items:center;gap:10px;min-width:170px}
-.cell-bar .track{flex:1;height:7px}
-.empty{padding:40px;text-align:center;color:var(--muted)}
-footer{color:var(--muted);font-size:12px;text-align:center;padding:30px 0 40px}
-/* reveal */
-.rv{opacity:0;transform:translateY(14px);animation:fade .6s ease forwards}
-@media (max-width:1200px){.kpis{grid-template-columns:repeat(3,1fr)}.g3{grid-template-columns:1fr 1fr}}
-@media (max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}.g3,.g2{grid-template-columns:1fr}.wrap{padding:0 14px}}
-@media print{.tabs,.tools,.btn,.refresh{display:none}.panel{display:block!important}body{background:#fff}}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--text); min-height: 100vh;
+  background: linear-gradient(160deg, var(--bg1), var(--bg2) 45%);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
+header { padding: 26px 0 18px; }
+.top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.logo { width: 48px; height: 48px; border-radius: 14px; background: linear-gradient(135deg, #3b9bff, #2563eb);
+  display: grid; place-items: center; flex: none; box-shadow: 0 6px 16px rgba(37,99,235,.3); }
+.logo svg { width: 26px; height: 26px; stroke: #fff; }
+.titles { flex: 1; min-width: 220px; }
+h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.2px; }
+.sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.sub b { color: var(--text); font-weight: 600; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pill { display: inline-flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 999px; padding: 7px 13px; font-size: 13px; color: var(--muted); box-shadow: var(--shadow); }
+.pill b { color: var(--text); font-weight: 600; }
+button.pill { cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
+button.pill:hover { border-color: var(--accent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.warn { background: var(--warn); } .dot.crit { background: var(--crit); }
+.rule { height: 3px; border-radius: 3px; margin-top: 16px; background: linear-gradient(90deg, #3b82f6, #22d3ee 60%, transparent); }
+.cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px; margin: 18px 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+  padding: 16px; position: relative; overflow: hidden; border-top: 3px solid var(--c); }
+.card .ic { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--c) 14%, transparent); margin-bottom: 12px; }
+.card .ic svg { width: 18px; height: 18px; stroke: var(--c); }
+.card .lbl { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.card .val { font-size: 30px; font-weight: 700; line-height: 1.15; margin-top: 2px; }
+.card .val small { font-size: 13px; color: var(--muted); font-weight: 600; margin-left: 3px; }
+.card .note { font-size: 12px; color: var(--muted); margin-top: 2px; min-height: 18px; }
+.card .bar { height: 4px; border-radius: 4px; background: var(--track); margin-top: 10px; overflow: hidden; }
+.card .bar i { display: block; height: 100%; background: var(--c); border-radius: 4px; }
+.tabs { display: inline-flex; gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 4px; box-shadow: var(--shadow); max-width: 100%; overflow-x: auto; }
+.tabs button { border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 8px 14px;
+  border-radius: 9px; cursor: pointer; white-space: nowrap; }
+.tabs button.on { background: var(--accent); color: #fff; box-shadow: 0 3px 10px rgba(47,109,240,.35); }
+.tabs .n { background: var(--head); color: var(--muted); border-radius: 999px; font-size: 11px; padding: 1px 7px; margin-left: 5px; }
+.tabs button.on .n { background: rgba(255,255,255,.22); color: #fff; }
+.panel { display: none; margin-top: 16px; } .panel.on { display: block; }
+.grid3 { display: grid; grid-template-columns: 1fr 1.25fr 1.1fr; gap: 14px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+.box > h2 { margin: 0; padding: 14px 18px; font-size: 15px; font-weight: 650; border-bottom: 1px solid var(--line);
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.box > h2 span { font-size: 12px; color: var(--muted); font-weight: 500; }
+.body { padding: 14px 18px; }
+.empty { color: var(--muted); padding: 10px 0; }
+.donut { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; justify-content: center; padding: 8px 0; }
+.donut svg { width: 132px; height: 132px; transform: rotate(-90deg); flex: none; }
+.donut .mid { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.donut .mid b { font-size: 26px; line-height: 1; } .donut .mid span { font-size: 10px; letter-spacing: .1em; color: var(--muted); }
+.leg { flex: 1; min-width: 130px; }
+.leg div { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.leg i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.leg em { margin-left: auto; font-style: normal; font-weight: 600; }
+.row { margin: 0 0 14px; } .row:last-child { margin-bottom: 0; }
+.row .t { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; margin-bottom: 5px; }
+.row .t span:first-child { font-weight: 600; overflow-wrap: anywhere; } .row .t span:last-child { color: var(--muted); white-space: nowrap; }
+.track { height: 8px; border-radius: 8px; background: var(--track); overflow: hidden; }
+.track i { display: block; height: 100%; border-radius: 8px; background: var(--c, var(--accent)); }
+.ins { display: flex; gap: 12px; padding: 11px 13px; border-radius: 10px; border-left: 4px solid var(--c); background: color-mix(in srgb, var(--c) 9%, var(--card));
+  margin-bottom: 10px; } .ins:last-child { margin-bottom: 0; }
+.ins svg { width: 18px; height: 18px; flex: none; margin-top: 2px; stroke: var(--c); }
+.ins b { display: block; font-size: 13.5px; } .ins span { color: var(--muted); font-size: 13px; }
+.tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.tools input, .tools select { font: inherit; font-size: 13px; background: var(--bg2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 11px; min-width: 0; } .tools input { width: 220px; }
+.tablewrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th { background: var(--head); text-align: left; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+  padding: 10px 14px; white-space: nowrap; user-select: none; }
+th.s { cursor: pointer; } th.s:hover { color: var(--text); }
+th[aria-sort="ascending"]::after { content: " \25B2"; font-size: 9px; } th[aria-sort="descending"]::after { content: " \25BC"; font-size: 9px; }
+td { padding: 10px 14px; border-top: 1px solid var(--line); vertical-align: middle; }
+tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.num { text-align: right; font-variant-numeric: tabular-nums; } th.num { text-align: right; }
+td.name { font-weight: 650; }
+.badge { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 650; }
+.b-on { background: var(--ok-bg); color: var(--ok); } .b-off { background: var(--off-bg); color: var(--off-fg); }
+.b-warn { background: var(--warn-bg); color: var(--warn); } .b-crit { background: var(--crit-bg); color: var(--crit); }
+.usage { display: flex; align-items: center; gap: 10px; min-width: 150px; } .usage .track { flex: 1; } .usage b { min-width: 46px; text-align: right; }
+.banner { background: var(--warn-bg); color: var(--warn); padding: 11px 18px; font-size: 13px; }
+footer { color: var(--muted); font-size: 12px; text-align: center; padding: 26px 0 30px; }
+noscript { display: block; background: var(--warn-bg); color: var(--warn); padding: 14px; border-radius: 10px; margin: 18px 0; }
+@media (max-width: 1100px) { .cards { grid-template-columns: repeat(3, 1fr); } .grid3 { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 760px) { .cards { grid-template-columns: repeat(2, 1fr); } .grid3, .grid2 { grid-template-columns: 1fr; }
+  .card .val { font-size: 24px; } .tools input { width: 100%; } .actions { width: 100%; } }
+@media print { body { background: #fff; } .tabs, .actions, .tools { display: none; } .panel { display: block !important; } .box, .card { box-shadow: none; } }
 </style>
 </head>
 <body>
-<script type="application/json" id="report-data">{{ report | to_json }}</script>
-
 <div class="wrap">
   <header>
     <div class="top">
-      <div class="brand">
-        <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg></div>
-        <div>
-          <h1 id="title"></h1>
-          <div class="sub" id="subtitle"></div>
-        </div>
-      </div>
-      <div class="meta">
-        <span class="chip"><span class="dot" id="live"></span><span id="ago"></span></span>
-        <span class="chip">Next update <b id="next"></b></span>
-        <button class="btn" id="csv" title="Export VMs as CSV"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg>CSV</button>
-        <button class="btn" id="theme" title="Toggle theme"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Theme</button>
+      <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg></div>
+      <div class="titles"><h1 id="h-title"></h1><div class="sub" id="h-sub"></div></div>
+      <div class="actions">
+        <span class="pill" id="p-upd"><i class="dot" id="p-dot"></i><span id="p-upd-t"></span></span>
+        <span class="pill" id="p-next"></span>
+        <button class="pill" id="b-csv" type="button">&#8681; CSV</button>
+        <button class="pill" id="b-theme" type="button">&#9680; Theme</button>
       </div>
     </div>
-    <div class="refresh"><i id="rbar"></i></div>
+    <div class="rule"></div>
   </header>
+  <noscript>This page needs JavaScript enabled to display the inventory.</noscript>
+  <div class="cards" id="cards"></div>
+  <div class="tabs" id="tabs" role="tablist"></div>
 
-  <section class="kpis" id="kpis"></section>
-
-  <nav class="tabs" id="tabs">
-    <span class="ind" id="ind"></span>
-    <button class="tab on" data-p="overview">Overview</button>
-    <button class="tab" data-p="vms">Virtual machines <span class="n" id="n-vms"></span></button>
-    <button class="tab" data-p="hosts">ESXi hosts <span class="n" id="n-hosts"></span></button>
-    <button class="tab" data-p="ds">Datastores <span class="n" id="n-ds"></span></button>
-  </nav>
-
-  <section class="panel on" id="p-overview">
-    <div class="grid g3">
-      <div class="card rv" style="animation-delay:.05s"><h3>Power state <span id="pw-sub"></span></h3><div class="body"><div class="donut"><div class="dc"><svg viewBox="0 0 160 160" id="donut"></svg><div class="ctr"><b id="donut-n">0</b><span>VMs</span></div></div><div class="legend" id="pw-legend"></div></div></div></div>
-      <div class="card rv" style="animation-delay:.12s"><h3>Datastore utilisation <span id="ds-sub"></span></h3><div class="body bars" id="ds-bars"></div></div>
-      <div class="card rv" style="animation-delay:.19s"><h3>Top VMs by storage <span>allocated</span></h3><div class="body bars" id="top-vms"></div></div>
+  <section class="panel on" id="t-overview">
+    <div class="grid3">
+      <div class="box"><h2>Power state <span id="ov-run"></span></h2><div class="body" id="ov-power"></div></div>
+      <div class="box"><h2>Datastore utilisation <span id="ov-dsnote"></span></h2><div class="body" id="ov-ds"></div></div>
+      <div class="box"><h2>Top VMs by storage <span>allocated</span></h2><div class="body" id="ov-top"></div></div>
     </div>
-    <div class="grid g2" style="margin-top:16px">
-      <div class="card rv" style="animation-delay:.26s"><h3>Health insights <span id="ins-sub"></span></h3><div class="body ins" id="insights"></div></div>
-      <div class="card rv" style="animation-delay:.33s"><h3>VM placement <span>by ESXi host</span></h3><div class="body bars" id="placement"></div></div>
+    <div class="grid2">
+      <div class="box"><h2>Health insights <span id="ov-warn"></span></h2><div class="body" id="ov-health"></div></div>
+      <div class="box"><h2>VM placement <span>by ESXi host</span></h2><div class="body" id="ov-place"></div></div>
     </div>
   </section>
 
-  <section class="panel" id="p-vms"><div class="card">
-    <div class="tools">
-      <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q-vms" placeholder="Search name, IP, OS, host, cluster…"></div>
-      <div class="seg" id="seg-power"><button class="on" data-v="all">All</button><button data-v="on">On</button><button data-v="off">Off</button><button data-v="suspended">Suspended</button></div>
-      <span class="muted" id="c-vms" style="font-size:12.5px"></span>
+  <section class="panel" id="t-vms">
+    <div class="box">
+      <h2>Virtual machines
+        <div class="tools"><span id="vm-count"></span>
+          <select id="vm-power" aria-label="Filter by power state"><option value="">All power states</option><option value="poweredOn">On</option><option value="poweredOff">Off</option><option value="other">Suspended / other</option></select>
+          <input id="vm-q" type="search" placeholder="Filter virtual machines..." aria-label="Filter virtual machines"></div></h2>
+      <div class="tablewrap"><table id="vm-table"></table></div>
     </div>
-    <div class="tw"><table id="t-vms"></table></div>
-  </div></section>
+  </section>
 
-  <section class="panel" id="p-hosts"><div class="card">
-    <div class="tools"><div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q-hosts" placeholder="Search hosts…"></div><span class="muted" id="hosts-note" style="font-size:12.5px"></span></div>
-    <div class="tw"><table id="t-hosts"></table></div>
-  </div></section>
+  <section class="panel" id="t-hosts">
+    <div class="box"><h2>ESXi hosts <span id="host-count"></span></h2><div id="host-body"></div></div>
+  </section>
 
-  <section class="panel" id="p-ds"><div class="card">
-    <div class="tools"><div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q-ds" placeholder="Search datastores…"></div></div>
-    <div class="tw"><table id="t-ds"></table></div>
-  </div></section>
+  <section class="panel" id="t-ds">
+    <div class="box"><h2>Datastores <span id="ds-count"></span></h2><div class="tablewrap"><table id="ds-table"></table></div></div>
+  </section>
 
-  <footer>Generated by Ansible · AWX scheduled job · <span id="foot-time"></span></footer>
+  <footer id="foot"></footer>
 </div>
 
+<script type="application/json" id="inv-data">{{ payload | to_json | replace('<', '\\u003c') }}</script>
+{% raw %}
 <script>
 (function () {
-  "use strict";
-  var D = JSON.parse(document.getElementById("report-data").textContent || "{}");
-  var $ = function (s) { return document.querySelector(s); };
-  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]; }); };
-  var num = function (x) { x = Number(x); return isFinite(x) ? x : 0; };
-  function bytes(b) { b = num(b); var u = ["B","KB","MB","GB","TB","PB"], i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return (i ? (b < 10 ? b.toFixed(1) : b.toFixed(0)) : b) + " " + u[i]; }
-  function mb(m) { return bytes(num(m) * 1048576); }
-  function pctCls(p) { return p >= 90 ? "crit" : p >= 75 ? "warn" : "ok"; }
-  function pctColor(p) { return "var(--" + pctCls(p) + ")"; }
+  'use strict';
+  var D = JSON.parse(document.getElementById('inv-data').textContent);
+  var VMS = D.vms, DSS = D.datastores, HOSTS = D.hosts;
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function gb(v) { return v >= 1024 ? (v / 1024).toFixed(v >= 10240 ? 1 : 2).replace(/\.?0+$/, '') + ' TB' : (Math.round(v * 10) / 10) + ' GB'; }
+  function mb(v) { return v >= 1024 ? gb(v / 1024) : Math.round(v) + ' MB'; }
+  function big(v, unitFn) { var t = unitFn(v).split(' '); return esc(t[0]) + '<small>' + esc(t[1] || '') + '</small>'; }
+  function pct(a, b) { return b > 0 ? Math.round(a / b * 1000) / 10 : 0; }
+  var ICON = {
+    vm: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    host: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>',
+    ds: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+    cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+    mem: '<rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 11h.01M10 11h.01M14 11h.01M18 11h.01"/>',
+    disk: '<rect x="3" y="8" width="18" height="10" rx="2"/><path d="M7 13h4"/>',
+    ok: '<path d="M5 13l4 4L19 7"/>', warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>', info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'
+  };
+  function svg(n) { return '<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICON[n] + '</svg>'; }
 
-  /* ---------- normalise ---------- */
-  var vms = (D.vms || []).map(function (v) {
-    var a = v.allocated || {};
-    var ps = String(v.power_state || (v.runtime && v.runtime.powerState) || "").toLowerCase();
-    var power = ps.indexOf("susp") > -1 ? "suspended" : (ps.indexOf("poweredon") > -1 || ps === "on" || ps === "poweredon") ? "on" : "off";
-    return {
-      name: v.guest_name || v.name || "-", power: power, ip: v.ip_address || "",
-      os: v.guest_fullname || v.guest_id || "-", cpu: num(a.cpu != null ? a.cpu : v.cpu),
-      mem: num(a.memory != null ? a.memory : v.memory_mb), disk: num(a.storage),
-      cluster: v.cluster || "", host: v.esxi_hostname || v.host || "", folder: v.folder || "", dc: v.datacenter || ""
-    };
-  });
-  var dss = (D.datastores || []).map(function (d) {
-    var cap = num(d.capacity), free = num(d.freeSpace != null ? d.freeSpace : d.free_space);
-    var used = Math.max(cap - free, 0);
-    return { name: d.name || "-", type: d.type || "-", cap: cap, free: free, used: used,
-      pct: cap ? used / cap * 100 : 0, prov: num(d.provisioned), ok: d.accessible !== false,
-      maint: d.maintenanceMode || "normal", dc: d.datacenter || d.datacenter_name || "" };
-  });
-  var hostsDetailed = (D.hosts || []).length > 0;
-  var failed = D.hosts_failed || [];
-  var map = {};
-  function addHost(n) { if (n && !map[n]) map[n] = { name: n, cluster: "", state: failed.indexOf(n) > -1 ? "no details" : "connected", version: "", build: "", hardware: "", cores: 0, memT: 0, memFree: null, uptime: 0 }; return map[n]; }
-  (D.esxi_hosts || []).forEach(addHost);
-  vms.forEach(function (v) { var h = addHost(v.host); if (h && v.cluster) h.cluster = v.cluster; });
-  failed.forEach(addHost);
-  (D.hosts || []).forEach(function (d) {
-    var h = addHost(d.name);
-    h.version = d.version || ""; h.build = d.build || ""; h.hardware = d.hardware || ""; h.cores = num(d.cores);
-    h.memT = num(d.mem_total_mb); h.memFree = d.mem_free_mb == null ? null : num(d.mem_free_mb); h.uptime = num(d.uptime);
-  });
-  var hosts = Object.keys(map).sort().map(function (k) { return map[k]; });
-  hosts.forEach(function (h) {
-    h.vms = vms.filter(function (v) { return v.host === h.name; }).length;
-    h.vmsOn = vms.filter(function (v) { return v.host === h.name && v.power === "on"; }).length;
-    h.vcpu = vms.filter(function (v) { return v.host === h.name; }).reduce(function (s, v) { return s + v.cpu; }, 0);
-    h.vmem = vms.filter(function (v) { return v.host === h.name; }).reduce(function (s, v) { return s + v.mem; }, 0);
-  });
+  var on = VMS.filter(function (v) { return v.power === 'poweredOn'; }),
+      off = VMS.filter(function (v) { return v.power === 'poweredOff'; }),
+      oth = VMS.length - on.length - off.length;
+  var sumCpu = 0, sumMem = 0, sumSto = 0;
+  VMS.forEach(function (v) { sumCpu += v.cpu; sumMem += v.mem_mb; sumSto += v.sto_gb; });
+  var capTot = 0, freeTot = 0;
+  DSS.forEach(function (d) { capTot += d.cap_gb; freeTot += d.free_gb; });
+  var usedPct = pct(capTot - freeTot, capTot);
+  function dsPct(d) { return pct(d.cap_gb - d.free_gb, d.cap_gb); }
+  function dsLevel(p) { return p >= 90 ? 'var(--crit)' : p >= 75 ? 'var(--warn)' : 'var(--ok)'; }
+  var hostsWithVms = HOSTS.length;
 
-  var on = vms.filter(function (v) { return v.power === "on"; }).length;
-  var off = vms.filter(function (v) { return v.power === "off"; }).length;
-  var susp = vms.length - on - off;
-  var sum = function (arr, k) { return arr.reduce(function (s, x) { return s + x[k]; }, 0); };
-  var capT = sum(dss, "cap"), usedT = sum(dss, "used"), diskT = sum(vms, "disk");
+  /* header */
+  document.title = D.title;
+  $('h-title').textContent = D.title;
+  var sub = [];
+  if (D.vcenter_host) sub.push('<b>' + esc(D.vcenter_host) + '</b>');
+  if (D.product) sub.push(esc(D.product));
+  if (D.datacenters && D.datacenters.length) sub.push('Datacenters: <b>' + esc(D.datacenters.join(', ')) + '</b>');
+  $('h-sub').innerHTML = sub.join(' &middot; ');
 
-  /* ---------- header ---------- */
-  var dcs = (D.datacenters && D.datacenters.length ? D.datacenters : Array.from(new Set(vms.map(function (v) { return v.dc; }).filter(Boolean))));
-  $("#title").textContent = D.title || "vCenter Inventory";
-  $("#subtitle").innerHTML = "<b>" + esc(D.vcenter) + "</b>" + (D.version ? " · " + esc(D.version) : "") + (dcs.length ? " · Datacenters: <b>" + esc(dcs.join(", ")) + "</b>" : "");
-  document.title = (D.title || "vCenter") + " · " + D.vcenter;
-  var gen = new Date(D.generated), refMs = num(D.refresh_minutes || 60) * 60000;
-  $("#foot-time").textContent = isNaN(gen) ? "" : gen.toLocaleString();
-  function rel(ms) { var m = Math.round(Math.abs(ms) / 60000); if (m < 1) return "just now"; if (m < 60) return m + " min"; var h = Math.floor(m / 60); return h + "h " + (m % 60) + "m"; }
+  /* freshness */
+  var gen = new Date(D.generated);
+  function ago(mins) { mins = Math.max(0, Math.floor(mins));
+    if (mins < 1) return 'just now'; var h = Math.floor(mins / 60), m = mins % 60;
+    return (h ? h + 'h ' : '') + m + 'm ago'; }
   function tick() {
-    if (isNaN(gen)) return;
-    var age = Date.now() - gen.getTime(), left = refMs - age, stale = left < -5 * 60000;
-    $("#ago").innerHTML = "Updated <b>" + (age < 60000 ? "just now" : rel(age) + " ago") + "</b>";
-    $("#next").textContent = left > 0 ? "in " + rel(left) : "due";
-    $("#live").className = "dot" + (stale ? " stale" : "");
-    $("#rbar").style.width = Math.min(100, Math.max(0, age / refMs * 100)) + "%";
-    if (left < -60000 && !stale && document.visibilityState === "visible" && !tick.reloaded) { tick.reloaded = true; setTimeout(function () { location.reload(); }, 1500); }
+    var mins = (Date.now() - gen.getTime()) / 60000, r = D.refresh_min;
+    $('p-upd-t').innerHTML = 'Updated <b>' + esc(ago(mins)) + '</b>';
+    $('p-dot').className = 'dot' + (mins > r * 3 ? ' crit' : mins > r * 1.5 ? ' warn' : '');
+    var left = Math.ceil(r - mins);
+    $('p-next').innerHTML = 'Next update <b>' + (left > 0 ? 'in ' + left + 'm' : 'due') + '</b>';
   }
-  tick(); setInterval(tick, 15000);
+  tick(); setInterval(tick, 30000);
+  $('foot').textContent = 'Generated by Ansible · AWX scheduled job · ' + (isNaN(gen) ? D.generated : gen.toLocaleString()) +
+    ' · refreshes every ' + D.refresh_min + ' min';
 
-  /* ---------- KPIs ---------- */
-  var I = {
-    vm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
-    host: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/></svg>',
-    ds: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
-    cpu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>',
-    mem: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 11v2M10 11v2M14 11v2M18 11v2"/></svg>',
-    disk: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12H2M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/><path d="M6 16h.01M10 16h.01"/></svg>'
-  };
-  function split(str) { var m = String(str).match(/^([\d.]+)\s*(.*)$/); return m ? [parseFloat(m[1]), m[2]] : [0, str]; }
-  var memS = split(mb(sum(vms, "mem"))), diskS = split(bytes(diskT)), capS = split(bytes(capT));
-  var dsPct = capT ? usedT / capT * 100 : 0;
-  var K = [
-    { c: "var(--brand)", i: I.vm, l: "Virtual machines", v: vms.length, f: '<span class="g">● ' + on + ' on</span><span class="r">● ' + off + ' off</span>' + (susp ? '<span style="color:var(--warn)">● ' + susp + ' susp</span>' : ""), p: vms.length ? on / vms.length * 100 : 0 },
-    { c: "var(--brand2)", i: I.host, l: "ESXi hosts", v: hosts.length, f: hosts.filter(function (h) { return h.vms; }).length + " running VMs", p: 100 },
-    { c: "var(--violet)", i: I.ds, l: "Datastores", v: dss.length, f: capS[0] + " " + capS[1] + " total · " + dsPct.toFixed(0) + "% used", p: dsPct },
-    { c: "#38bdf8", i: I.cpu, l: "Allocated vCPU", v: sum(vms, "cpu"), f: "avg " + (vms.length ? (sum(vms, "cpu") / vms.length).toFixed(1) : 0) + " per VM", p: 100 },
-    { c: "#f472b6", i: I.mem, l: "Allocated memory", v: memS[0], u: memS[1], d: memS[0] % 1 ? 1 : 0, f: "across all VMs", p: 100 },
-    { c: "var(--warn)", i: I.disk, l: "Allocated storage", v: diskS[0], u: diskS[1], d: diskS[0] % 1 ? 1 : 0, f: capT ? (diskT / capT * 100).toFixed(1) + "% of capacity" : "across all VMs", p: capT ? diskT / capT * 100 : 100 }
+  /* summary cards */
+  var cards = [
+    ['vm', '#3b82f6', 'Virtual machines', String(VMS.length), '<span style="color:var(--ok)">&#9679; ' + on.length + ' on</span> &nbsp;<span>&#9679; ' + (VMS.length - on.length) + ' off</span>', pct(on.length, VMS.length)],
+    ['host', '#06b6d4', 'ESXi hosts', String(HOSTS.length), 'running VMs', HOSTS.length ? 100 : 0],
+    ['ds', '#8b5cf6', 'Datastores', String(DSS.length), esc(gb(capTot)) + ' total · ' + usedPct + '% used', usedPct],
+    ['cpu', '#0ea5e9', 'Allocated vCPU', String(sumCpu), 'avg ' + (VMS.length ? (sumCpu / VMS.length).toFixed(1) : '0') + ' per VM', 100],
+    ['mem', '#ec4899', 'Allocated memory', big(sumMem, mb), 'across all VMs', 100],
+    ['disk', '#f59e0b', 'Allocated storage', big(sumSto, gb), pct(sumSto, capTot) + '% of capacity', Math.min(100, pct(sumSto, capTot))]
   ];
-  $("#kpis").innerHTML = K.map(function (k, i) {
-    return '<div class="kpi rv" style="--c:' + k.c + ';animation-delay:' + (i * .06) + 's"><div class="ico">' + k.i + '</div><div class="lbl">' + k.l +
-      '</div><div class="val"><span data-count="' + k.v + '" data-d="' + (k.d || 0) + '">0</span>' + (k.u ? "<small>" + k.u + "</small>" : "") +
-      '</div><div class="foot">' + k.f + '</div><div class="mini"><i data-w="' + Math.min(100, k.p) + '"></i></div></div>';
-  }).join("");
-  $("#n-vms").textContent = vms.length; $("#n-hosts").textContent = hosts.length; $("#n-ds").textContent = dss.length;
+  $('cards').innerHTML = cards.map(function (c) {
+    var val = c[3].indexOf('<small>') > -1 ? c[3] : esc(c[3]);
+    return '<div class="card" style="--c:' + c[1] + '"><div class="ic">' + svg(c[0]) + '</div><div class="lbl">' + esc(c[2]) +
+      '</div><div class="val">' + val + '</div><div class="note">' + c[4] + '</div><div class="bar"><i style="width:' + Math.max(c[5] ? 3 : 0, Math.min(100, c[5])) + '%"></i></div></div>';
+  }).join('');
 
-  function countUp() {
-    $$("[data-count]").forEach(function (el) {
-      var to = num(el.dataset.count), d = num(el.dataset.d), t0 = performance.now(), dur = 1100;
-      (function step(t) { var p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3); el.textContent = (to * e).toFixed(d); if (p < 1) requestAnimationFrame(step); })(t0);
-    });
+  /* tabs */
+  var TABS = [['overview', 'Overview', null], ['vms', 'Virtual machines', VMS.length], ['hosts', 'ESXi hosts', HOSTS.length], ['ds', 'Datastores', DSS.length]];
+  $('tabs').innerHTML = TABS.map(function (t, i) {
+    return '<button type="button" role="tab" data-t="' + t[0] + '" class="' + (i ? '' : 'on') + '">' + esc(t[1]) + (t[2] == null ? '' : '<span class="n">' + t[2] + '</span>') + '</button>';
+  }).join('');
+  function show(name) {
+    TABS.forEach(function (t) { $('t-' + t[0]).classList.toggle('on', t[0] === name); });
+    Array.prototype.forEach.call($('tabs').children, function (b) { b.classList.toggle('on', b.getAttribute('data-t') === name); });
+    try { history.replaceState(null, '', '#' + name); } catch (e) {}
   }
-  function grow(root) { requestAnimationFrame(function () { setTimeout(function () { (root || document).querySelectorAll("[data-w]").forEach(function (el) { el.style.width = el.dataset.w + "%"; }); }, 120); }); }
+  $('tabs').addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) show(b.getAttribute('data-t')); });
+  var h0 = (location.hash || '').slice(1); if (TABS.some(function (t) { return t[0] === h0; })) show(h0);
 
-  /* ---------- overview ---------- */
-  var segs = [["On", on, "var(--ok)"], ["Off", off, "var(--off)"], ["Suspended", susp, "var(--warn)"]];
-  var R = 62, C = 2 * Math.PI * R, acc = 0, tot = vms.length || 1;
-  $("#donut").innerHTML = '<circle cx="80" cy="80" r="' + R + '" stroke="var(--line)"/>' + segs.map(function (s) {
-    var len = s[1] / tot * C, html = '<circle cx="80" cy="80" r="' + R + '" stroke="' + s[2] + '" stroke-dasharray="0 ' + C + '" data-da="' + Math.max(len - (s[1] && s[1] < tot ? 2 : 0), 0) + ' ' + C + '" stroke-dashoffset="' + (-acc) + '" stroke-linecap="butt"/>';
-    acc += len; return html;
-  }).join("");
-  $("#donut-n").textContent = vms.length;
-  $("#pw-sub").textContent = vms.length ? Math.round(on / vms.length * 100) + "% running" : "";
-  $("#pw-legend").innerHTML = segs.map(function (s) { return '<div><i style="background:' + s[2] + '"></i>' + s[0] + "<b>" + s[1] + "</b></div>"; }).join("");
-  setTimeout(function () { $$("#donut [data-da]").forEach(function (c) { c.setAttribute("stroke-dasharray", c.dataset.da); }); }, 200);
+  /* overview: power donut */
+  var R = 52, C = 2 * Math.PI * R, segs = [[on.length, 'var(--ok)', 'On'], [off.length, '#64748b', 'Off'], [oth, 'var(--warn)', 'Suspended']], acc = 0;
+  var rings = '<circle cx="66" cy="66" r="' + R + '" fill="none" stroke="var(--track)" stroke-width="14"/>';
+  segs.forEach(function (s) { if (!s[0]) return; var len = s[0] / (VMS.length || 1) * C;
+    rings += '<circle cx="66" cy="66" r="' + R + '" fill="none" stroke="' + s[1] + '" stroke-width="14" stroke-dasharray="' + len + ' ' + (C - len) + '" stroke-dashoffset="' + (-acc) + '"/>'; acc += len; });
+  $('ov-power').innerHTML = '<div class="donut"><div style="position:relative;width:132px;height:132px"><svg viewBox="0 0 132 132">' + rings +
+    '</svg><div class="mid"><b>' + VMS.length + '</b><span>VMS</span></div></div><div class="leg">' +
+    segs.map(function (s) { return '<div><i style="background:' + s[1] + '"></i>' + s[2] + '<em>' + s[0] + '</em></div>'; }).join('') + '</div></div>';
+  $('ov-run').textContent = pct(on.length, VMS.length) + '% running';
 
-  function barRow(label, right, pct, color) {
-    return '<div class="bar"><div class="t"><span title="' + esc(label) + '">' + esc(label) + "</span><span>" + right + '</span></div><div class="track"><i data-w="' + Math.min(100, pct) + '" style="background:' + color + '"></i></div></div>';
-  }
-  $("#ds-sub").textContent = bytes(usedT) + " / " + bytes(capT);
-  $("#ds-bars").innerHTML = dss.length ? dss.slice().sort(function (a, b) { return b.pct - a.pct; }).slice(0, 6).map(function (d) {
-    return barRow(d.name, bytes(d.used) + " / " + bytes(d.cap) + " · <b style='color:" + pctColor(d.pct) + "'>" + d.pct.toFixed(1) + "%</b>", Math.max(d.pct, 1), "linear-gradient(90deg," + pctColor(d.pct) + ",color-mix(in srgb," + pctColor(d.pct) + " 60%,#fff))");
-  }).join("") : '<div class="empty">No datastore data</div>';
-  var maxDisk = Math.max.apply(null, vms.map(function (v) { return v.disk; }).concat([1]));
-  $("#top-vms").innerHTML = vms.length ? vms.slice().sort(function (a, b) { return b.disk - a.disk; }).slice(0, 6).map(function (v) {
-    return barRow(v.name, bytes(v.disk), v.disk / maxDisk * 100, "linear-gradient(90deg,var(--brand),var(--brand2))");
-  }).join("") : '<div class="empty">No VMs</div>';
-  var maxH = Math.max.apply(null, hosts.map(function (h) { return h.vms; }).concat([1]));
-  $("#placement").innerHTML = hosts.length ? hosts.slice().sort(function (a, b) { return b.vms - a.vms; }).map(function (h) {
-    return barRow(h.name + (h.cluster ? "  ·  " + h.cluster : ""), h.vms + " VM" + (h.vms === 1 ? "" : "s") + " · " + h.vcpu + " vCPU · " + mb(h.vmem), h.vms / maxH * 100, "linear-gradient(90deg,var(--violet),#c4b5fd)");
-  }).join("") : '<div class="empty">No hosts</div>';
+  /* overview: datastore utilisation */
+  var dsSorted = DSS.slice().sort(function (a, b) { return dsPct(b) - dsPct(a); }).slice(0, 6);
+  $('ov-ds').innerHTML = dsSorted.length ? dsSorted.map(function (d) { var p = dsPct(d);
+    return '<div class="row"><div class="t"><span>' + esc(d.name) + '</span><span>' + esc(gb(d.cap_gb - d.free_gb)) + ' / ' + esc(gb(d.cap_gb)) +
+      ' &middot; <b style="color:' + dsLevel(p) + '">' + p + '%</b></span></div><div class="track"><i style="--c:' + dsLevel(p) + ';width:' + Math.max(p ? 1 : 0, p) + '%"></i></div></div>'; }).join('')
+    : '<div class="empty">No datastores found.</div>';
+  $('ov-dsnote').textContent = gb(capTot - freeTot) + ' / ' + gb(capTot);
 
-  /* insights */
-  var ins = [];
-  var ic = { crit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
-    ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>',
-    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>' };
-  dss.forEach(function (d) {
-    if (d.pct >= 90) ins.push(["crit", "Datastore " + d.name + " is " + d.pct.toFixed(0) + "% full", bytes(d.free) + " free of " + bytes(d.cap) + ". Expand or move VMs soon."]);
-    else if (d.pct >= 75) ins.push(["warn", "Datastore " + d.name + " above 75%", bytes(d.free) + " free of " + bytes(d.cap) + "."]);
-    if (!d.ok) ins.push(["crit", "Datastore " + d.name + " is inaccessible", "Check storage paths and host connectivity."]);
-    if (d.prov && d.cap && d.prov > d.cap) ins.push(["warn", "Datastore " + d.name + " is over-provisioned", "Provisioned " + bytes(d.prov) + " vs capacity " + bytes(d.cap) + " (" + (d.prov / d.cap * 100).toFixed(0) + "%)."]);
-  });
-  hosts.forEach(function (h) { if (h.state && h.state !== "connected" && h.state !== "no details") ins.push(["crit", "Host " + h.name + " is " + h.state, "VMs on this host may be unmanaged."]); });
-  if (failed.length) ins.push(["warn", "Host details missing for " + failed.length + " host" + (failed.length > 1 ? "s" : ""), failed.join(", ") + " — usually a permissions problem on the vCenter account."]);
-  hosts.forEach(function (h) { if (h.memT && h.vmem > h.memT) ins.push(["warn", "Memory over-committed on " + h.name, "VMs allocated " + mb(h.vmem) + " vs " + mb(h.memT) + " physical (" + (h.vmem / h.memT * 100).toFixed(0) + "%)."]); });
-  if (off) ins.push(["info", off + " VM" + (off > 1 ? "s are" : " is") + " powered off", "Review whether they can be archived to reclaim storage."]);
-  var noIp = vms.filter(function (v) { return v.power === "on" && !v.ip; }).length;
-  if (noIp) ins.push(["info", noIp + " running VM" + (noIp > 1 ? "s report" : " reports") + " no IP address", "Usually VMware Tools is not installed or not running."]);
-  if (!ins.some(function (i) { return i[0] === "crit" || i[0] === "warn"; })) ins.unshift(["ok", "No capacity or connectivity issues", "All datastores are below 75% and all hosts are connected."]);
-  var colors = { crit: "var(--crit)", warn: "var(--warn)", ok: "var(--ok)", info: "var(--brand)" };
-  $("#ins-sub").textContent = ins.filter(function (i) { return i[0] === "crit" || i[0] === "warn"; }).length + " warnings";
-  $("#insights").innerHTML = ins.map(function (i) { return '<div class="in" style="--c:' + colors[i[0]] + '">' + (ic[i[0] === "warn" ? "crit" : i[0]]) + "<div><b>" + esc(i[1]) + "</b><p>" + esc(i[2]) + "</p></div></div>"; }).join("");
+  /* overview: top VMs by storage */
+  var topV = VMS.slice().sort(function (a, b) { return b.sto_gb - a.sto_gb; }).slice(0, 5), mx = topV.length ? topV[0].sto_gb : 0;
+  $('ov-top').innerHTML = topV.length ? topV.map(function (v) {
+    return '<div class="row"><div class="t"><span>' + esc(v.name) + '</span><span>' + esc(gb(v.sto_gb)) + '</span></div><div class="track"><i style="--c:linear-gradient(90deg,#3b82f6,#22d3ee);width:' +
+      (mx ? Math.max(2, v.sto_gb / mx * 100) : 0) + '%"></i></div></div>'; }).join('') : '<div class="empty">No virtual machines found.</div>';
 
-  /* ---------- tables ---------- */
-  function Table(el, cols, rows, opts) {
-    var st = { k: opts.sort || cols[0].k, dir: opts.dir || 1, q: "", f: null };
-    function render() {
-      var q = st.q.toLowerCase();
-      var data = rows.filter(function (r) { return (!st.f || st.f(r)) && (!q || cols.some(function (c) { return String(r[c.k] == null ? "" : r[c.k]).toLowerCase().indexOf(q) > -1; })); });
-      data.sort(function (a, b) { var x = a[st.k], y = b[st.k]; return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * st.dir; });
-      el.innerHTML = "<thead><tr>" + cols.map(function (c) { return '<th data-k="' + c.k + '" class="' + (c.num ? "num " : "") + (st.k === c.k ? "s" : "") + '">' + c.t + '<span class="ar">' + (st.k === c.k ? (st.dir > 0 ? "▲" : "▼") : "↕") + "</span></th>"; }).join("") + "</tr></thead><tbody>" +
-        (data.length ? data.map(function (r, i) { return '<tr style="animation-delay:' + Math.min(i * 25, 400) + 'ms">' + cols.map(function (c) { return '<td class="' + (c.num ? "num " : "") + (c.cls || "") + '">' + (c.r ? c.r(r) : esc(r[c.k] || "-")) + "</td>"; }).join("") + "</tr>"; }).join("") :
-          '<tr><td colspan="' + cols.length + '" class="empty">No matching results</td></tr>') + "</tbody>";
-      el.querySelectorAll("th").forEach(function (th) { th.onclick = function () { var k = th.dataset.k; st.dir = st.k === k ? -st.dir : 1; st.k = k; render(); }; });
-      grow(el);
-      if (opts.onCount) opts.onCount(data.length, rows.length);
+  /* overview: health insights */
+  var ins = [], nWarn = 0;
+  function add(level, title, text) { ins.push({ l: level, t: title, x: text }); if (level !== 'ok' && level !== 'info') nWarn++; }
+  DSS.forEach(function (d) { var p = dsPct(d);
+    if (d.accessible === false) add('crit', 'Datastore ' + d.name + ' is not accessible', 'Check storage connectivity and host mounts.');
+    else if (p >= 90) add('crit', 'Datastore ' + d.name + ' is ' + p + '% full', 'Free up space or add capacity.');
+    else if (p >= 75) add('warn', 'Datastore ' + d.name + ' is ' + p + '% full', 'Plan for additional capacity.');
+    if (d.maint && d.maint !== 'normal') add('warn', 'Datastore ' + d.name + ' is in maintenance mode', 'State: ' + d.maint + '.'); });
+  HOSTS.forEach(function (h) { if (h.failed) add('warn', 'Details unavailable for host ' + h.name, 'Usually a permissions issue on the vCenter account.'); });
+  if (oth) add('warn', oth + ' VM' + (oth > 1 ? 's are' : ' is') + ' suspended or in another state', 'Review whether they are still needed.');
+  if (!ins.length) add('ok', 'No capacity or connectivity issues', 'All datastores are below 75% and all hosts are reachable.');
+  var noIp = on.filter(function (v) { return !v.ip; }).length;
+  if (noIp) add('info', noIp + ' running VM' + (noIp > 1 ? 's report' : ' reports') + ' no IP address', 'Usually VMware Tools is not installed or not running.');
+  if (off.length) add('info', off.length + ' VM' + (off.length > 1 ? 's are' : ' is') + ' powered off', 'Consider reviewing them for clean-up.');
+  var LC = { ok: ['var(--ok)', 'ok'], warn: ['var(--warn)', 'warn'], crit: ['var(--crit)', 'warn'], info: ['var(--accent)', 'info'] };
+  $('ov-health').innerHTML = ins.map(function (i) { var c = LC[i.l];
+    return '<div class="ins" style="--c:' + c[0] + '">' + svg(c[1]) + '<div><b>' + esc(i.t) + '</b><span>' + esc(i.x) + '</span></div></div>'; }).join('');
+  $('ov-warn').textContent = nWarn + ' warning' + (nWarn === 1 ? '' : 's');
+
+  /* overview: placement */
+  var place = {};
+  VMS.forEach(function (v) { var k = v.host || 'Unknown', cl = v.cluster || '';
+    var p = place[k] || (place[k] = { host: k, cluster: cl, n: 0, cpu: 0, mem: 0 }); p.n++; p.cpu += v.cpu; p.mem += v.mem_mb; });
+  var pl = Object.keys(place).map(function (k) { return place[k]; }).sort(function (a, b) { return b.n - a.n; }), pm = pl.length ? pl[0].n : 0;
+  $('ov-place').innerHTML = pl.length ? pl.map(function (p) {
+    return '<div class="row"><div class="t"><span>' + esc(p.host) + (p.cluster ? ' &middot; ' + esc(p.cluster) : '') + '</span><span>' + p.n + ' VM' + (p.n > 1 ? 's' : '') +
+      ' &middot; ' + p.cpu + ' vCPU &middot; ' + esc(mb(p.mem)) + '</span></div><div class="track"><i style="--c:#a78bfa;width:' + (pm ? Math.max(3, p.n / pm * 100) : 0) + '%"></i></div></div>'; }).join('')
+    : '<div class="empty">No virtual machines found.</div>';
+
+  /* sortable table helper */
+  function makeTable(el, cols, rows, rowHtml) {
+    var st = { k: null, dir: 1 };
+    function draw() {
+      var data = rows();
+      if (st.k !== null) { var c = cols[st.k]; data = data.slice().sort(function (a, b) {
+        var x = c.v(a), y = c.v(b); return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * st.dir; }); }
+      el.innerHTML = '<thead><tr>' + cols.map(function (c, i) { return '<th class="s' + (c.n ? ' num' : '') + '" data-i="' + i + '"' +
+        (st.k === i ? ' aria-sort="' + (st.dir > 0 ? 'ascending' : 'descending') + '"' : '') + '>' + esc(c.h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        (data.length ? data.map(rowHtml).join('') : '<tr><td colspan="' + cols.length + '" class="empty" style="padding:18px">Nothing to show.</td></tr>') + '</tbody>';
+      return data.length;
     }
-    render();
-    return { set: function (k, v) { st[k] = v; render(); } };
+    el.addEventListener('click', function (e) { var th = e.target.closest('th'); if (!th) return; var i = +th.getAttribute('data-i');
+      st.dir = st.k === i ? -st.dir : 1; st.k = i; draw(); });
+    return draw;
   }
-  var dash = function (s) { return s ? esc(s) : '<span class="muted">—</span>'; };
-  var maxMem = Math.max.apply(null, vms.map(function (v) { return v.mem; }).concat([1]));
-  var tv = Table($("#t-vms"), [
-    { k: "name", t: "Name", cls: "nm" },
-    { k: "power", t: "Power", r: function (r) { return '<span class="pill p-' + r.power + '">' + r.power.charAt(0).toUpperCase() + r.power.slice(1) + "</span>"; } },
-    { k: "ip", t: "IP address", r: function (r) { return dash(r.ip); } },
-    { k: "os", t: "Guest OS" },
-    { k: "cpu", t: "vCPU", num: true, r: function (r) { return r.cpu; } },
-    { k: "mem", t: "Memory", r: function (r) { return '<div class="cell-bar"><div class="track"><i data-w="' + (r.mem / maxMem * 100) + '" style="background:#f472b6"></i></div><span>' + mb(r.mem) + "</span></div>"; } },
-    { k: "disk", t: "Storage", num: true, r: function (r) { return bytes(r.disk); } },
-    { k: "cluster", t: "Cluster", r: function (r) { return r.cluster ? '<span class="tag">' + esc(r.cluster) + "</span>" : dash(""); } },
-    { k: "host", t: "ESXi host" },
-    { k: "folder", t: "Folder", r: function (r) { return '<span class="muted">' + dash(r.folder) + "</span>"; } }
-  ], vms, { onCount: function (n, t) { $("#c-vms").textContent = n + " of " + t; } });
-  $("#q-vms").oninput = function (e) { tv.set("q", e.target.value); };
-  $$("#seg-power button").forEach(function (b) { b.onclick = function () { $$("#seg-power button").forEach(function (x) { x.classList.remove("on"); }); b.classList.add("on"); var v = b.dataset.v; tv.set("f", v === "all" ? null : function (r) { return r.power === v; }); }; });
+  function pbadge(p) { return p === 'poweredOn' ? '<span class="badge b-on">On</span>' : p === 'poweredOff' ? '<span class="badge b-off">Off</span>' : '<span class="badge b-warn">' + esc(p === 'suspended' ? 'Suspended' : p) + '</span>'; }
+  function dash(s) { return s ? esc(s) : '-'; }
 
-  var hcols = [
-    { k: "name", t: "Host", cls: "nm" },
-    { k: "state", t: "State", r: function (r) { return '<span class="pill ' + (r.state === "connected" ? "p-on" : "p-warn") + '">' + esc(r.state) + "</span>"; } },
-    { k: "cluster", t: "Cluster", r: function (r) { return r.cluster ? '<span class="tag">' + esc(r.cluster) + "</span>" : dash(""); } },
-    { k: "vms", t: "VMs", num: true, r: function (r) { return r.vms + ' <span class="muted">(' + r.vmsOn + " on)</span>"; } },
-    { k: "vcpu", t: "Allocated vCPU", num: true, r: function (r) { return r.vcpu; } },
-    { k: "vmem", t: "Allocated memory", num: true, r: function (r) { return mb(r.vmem); } }
-  ];
-  if (hostsDetailed) hcols.splice(3, 0,
-    { k: "version", t: "ESXi version", r: function (r) { return dash(r.version); } },
-    { k: "build", t: "Build", r: function (r) { return '<span class="muted">' + dash(r.build) + "</span>"; } },
-    { k: "hardware", t: "Hardware", r: function (r) { return dash(r.hardware); } },
-    { k: "cores", t: "CPU cores", num: true, r: function (r) { return r.cores || dash(""); } },
-    { k: "memP", t: "Memory", r: function (r) {
-        if (!r.memT) return dash("");
-        var used = r.memFree == null ? null : r.memT - r.memFree, p = used == null ? 0 : used / r.memT * 100;
-        return used == null ? mb(r.memT) : '<div class="cell-bar"><div class="track"><i data-w="' + p + '" style="background:' + pctColor(p) + '"></i></div><span>' + p.toFixed(0) + "% of " + mb(r.memT) + "</span></div>"; } },
-    { k: "uptime", t: "Uptime", num: true, r: function (r) { return r.uptime ? (r.uptime / 86400).toFixed(1) + " days" : dash(""); } });
-  hosts.forEach(function (h) { h.memP = h.memT && h.memFree != null ? (h.memT - h.memFree) / h.memT : 0; });
-  var th = Table($("#t-hosts"), hcols, hosts, { sort: "vms", dir: -1 });
-  $("#q-hosts").oninput = function (e) { th.set("q", e.target.value); };
-  $("#hosts-note").textContent = failed.length ? "Details could not be read for: " + failed.join(", ") + " (usually vCenter account permissions)" : hostsDetailed ? "" : "Detailed host information was not collected — showing hosts that run VMs";
+  /* VMs table */
+  var vmCols = [
+    { h: 'Name', v: function (r) { return r.name.toLowerCase(); } }, { h: 'Power', v: function (r) { return r.power; } },
+    { h: 'IP address', v: function (r) { return r.ip; } }, { h: 'Guest OS', v: function (r) { return r.os.toLowerCase(); } },
+    { h: 'vCPU', n: 1, v: function (r) { return r.cpu; } }, { h: 'Memory', n: 1, v: function (r) { return r.mem_mb; } },
+    { h: 'Storage', n: 1, v: function (r) { return r.sto_gb; } }, { h: 'Cluster', v: function (r) { return r.cluster; } },
+    { h: 'ESXi host', v: function (r) { return r.host; } }, { h: 'Folder', v: function (r) { return r.folder; } }];
+  function vmFiltered() { var q = $('vm-q').value.trim().toLowerCase(), pw = $('vm-power').value;
+    return VMS.filter(function (v) {
+      if (pw === 'other' ? (v.power === 'poweredOn' || v.power === 'poweredOff') : (pw && v.power !== pw)) return false;
+      return !q || [v.name, v.ip, v.os, v.cluster, v.host, v.folder].join(' ').toLowerCase().indexOf(q) > -1; }); }
+  var drawVm = makeTable($('vm-table'), vmCols, vmFiltered, function (v) {
+    return '<tr><td class="name">' + esc(v.name) + '</td><td>' + pbadge(v.power) + '</td><td>' + dash(v.ip) + '</td><td>' + dash(v.os) + '</td><td class="num">' + (v.cpu || '-') +
+      '</td><td class="num">' + (v.mem_mb ? esc(mb(v.mem_mb)) : '-') + '</td><td class="num">' + (v.sto_gb ? esc(gb(v.sto_gb)) : '-') + '</td><td>' + dash(v.cluster) + '</td><td>' + dash(v.host) + '</td><td>' + dash(v.folder) + '</td></tr>'; });
+  function refreshVm() { var n = drawVm(); $('vm-count').textContent = n + (n === VMS.length ? ' total' : ' of ' + VMS.length); }
+  $('vm-q').addEventListener('input', refreshVm); $('vm-power').addEventListener('change', refreshVm); refreshVm();
 
-  var td = Table($("#t-ds"), [
-    { k: "name", t: "Datastore", cls: "nm" },
-    { k: "ok", t: "Status", r: function (r) { var c = !r.ok ? "p-crit" : r.pct >= 90 ? "p-crit" : r.pct >= 75 ? "p-warn" : "p-on"; var t = !r.ok ? "Inaccessible" : r.pct >= 90 ? "Critical" : r.pct >= 75 ? "Warning" : "Healthy"; return '<span class="pill ' + c + '">' + t + "</span>"; } },
-    { k: "type", t: "Type", r: function (r) { return '<span class="tag">' + esc(r.type) + "</span>"; } },
-    { k: "cap", t: "Capacity", num: true, r: function (r) { return bytes(r.cap); } },
-    { k: "used", t: "Used", num: true, r: function (r) { return bytes(r.used); } },
-    { k: "free", t: "Free", num: true, r: function (r) { return bytes(r.free); } },
-    { k: "pct", t: "Utilisation", r: function (r) { return '<div class="cell-bar"><div class="track"><i data-w="' + Math.max(r.pct, 1) + '" style="background:' + pctColor(r.pct) + '"></i></div><span>' + r.pct.toFixed(1) + "%</span></div>"; } },
-    { k: "prov", t: "Provisioned", num: true, r: function (r) { return r.prov ? bytes(r.prov) : dash(""); } }
-  ], dss, { sort: "pct", dir: -1 });
-  $("#q-ds").oninput = function (e) { td.set("q", e.target.value); };
+  /* ESXi hosts */
+  $('host-count').textContent = HOSTS.length + ' total';
+  if (D.details_collected) {
+    var hc = [{ h: 'Host', v: function (r) { return r.name.toLowerCase(); } }, { h: 'VMs', n: 1, v: function (r) { return (place[r.name] || { n: 0 }).n; } },
+      { h: 'Version', v: function (r) { return r.version; } }, { h: 'Build', v: function (r) { return r.build; } }, { h: 'Hardware', v: function (r) { return r.hw; } },
+      { h: 'Cores', n: 1, v: function (r) { return r.cores; } }, { h: 'Memory', n: 1, v: function (r) { return r.mem_mb; } }, { h: 'Uptime', n: 1, v: function (r) { return r.uptime_days; } }];
+    $('host-body').innerHTML = '<div class="tablewrap"><table id="host-table"></table></div>';
+    makeTable($('host-table'), hc, function () { return HOSTS; }, function (h) {
+      return '<tr><td class="name">' + esc(h.name) + (h.failed ? ' <span class="badge b-warn">no details</span>' : '') + '</td><td class="num">' + ((place[h.name] || { n: 0 }).n) + '</td><td>' + dash(h.version) +
+        '</td><td>' + dash(h.build) + '</td><td>' + dash(h.hw) + '</td><td class="num">' + (h.cores || '-') + '</td><td class="num">' + (h.mem_mb ? esc(mb(h.mem_mb)) : '-') +
+        '</td><td class="num">' + (h.uptime_days ? h.uptime_days + ' days' : '-') + '</td></tr>'; })();
+  } else {
+    var hc2 = [{ h: 'Host', v: function (r) { return r.name.toLowerCase(); } }, { h: 'VMs', n: 1, v: function (r) { return (place[r.name] || { n: 0 }).n; } },
+      { h: 'vCPU', n: 1, v: function (r) { return (place[r.name] || { cpu: 0 }).cpu; } }, { h: 'VM memory', n: 1, v: function (r) { return (place[r.name] || { mem: 0 }).mem; } }];
+    $('host-body').innerHTML = '<div class="banner">Detailed host information was not collected. Showing the hosts that run virtual machines.</div><div class="tablewrap"><table id="host-table"></table></div>';
+    makeTable($('host-table'), hc2, function () { return HOSTS; }, function (h) { var p = place[h.name] || { n: 0, cpu: 0, mem: 0 };
+      return '<tr><td class="name">' + esc(h.name) + '</td><td class="num">' + p.n + '</td><td class="num">' + p.cpu + '</td><td class="num">' + esc(mb(p.mem)) + '</td></tr>'; })();
+  }
 
-  /* ---------- tabs ---------- */
-  function moveInd(btn) { var ind = $("#ind"); ind.style.left = btn.offsetLeft + "px"; ind.style.width = btn.offsetWidth + "px"; }
-  $$(".tab").forEach(function (b) {
-    b.onclick = function () {
-      $$(".tab").forEach(function (x) { x.classList.remove("on"); }); b.classList.add("on"); moveInd(b);
-      $$(".panel").forEach(function (p) { p.classList.remove("on"); });
-      var p = $("#p-" + b.dataset.p); p.classList.add("on");
-      p.querySelectorAll("[data-w]").forEach(function (el) { el.style.width = "0"; }); grow(p);
-      try { location.hash = b.dataset.p; } catch (e) {}
-    };
+  /* datastores */
+  $('ds-count').textContent = DSS.length + ' total';
+  var dc = [{ h: 'Name', v: function (r) { return r.name.toLowerCase(); } }, { h: 'Type', v: function (r) { return r.type; } },
+    { h: 'Capacity', n: 1, v: function (r) { return r.cap_gb; } }, { h: 'Free', n: 1, v: function (r) { return r.free_gb; } },
+    { h: 'Usage', v: function (r) { return dsPct(r); } }, { h: 'Status', v: function (r) { return r.accessible === false ? 0 : r.maint !== 'normal' ? 1 : 2; } }];
+  makeTable($('ds-table'), dc, function () { return DSS; }, function (d) { var p = dsPct(d);
+    var st = d.accessible === false ? '<span class="badge b-crit">Inaccessible</span>' : (d.maint && d.maint !== 'normal') ? '<span class="badge b-warn">' + esc(d.maint) + '</span>' :
+      p >= 90 ? '<span class="badge b-crit">Critical</span>' : p >= 75 ? '<span class="badge b-warn">Warning</span>' : '<span class="badge b-on">Healthy</span>';
+    return '<tr><td class="name">' + esc(d.name) + '</td><td>' + dash(d.type) + '</td><td class="num">' + esc(gb(d.cap_gb)) + '</td><td class="num">' + esc(gb(d.free_gb)) +
+      '</td><td><div class="usage"><div class="track"><i style="--c:' + dsLevel(p) + ';width:' + Math.max(p ? 1 : 0, p) + '%"></i></div><b>' + p + '%</b></div></td><td>' + st + '</td></tr>'; })();
+
+  /* CSV download (VMs) - cells starting with = + - @ are neutralised for spreadsheet safety */
+  function cell(v) { var s = String(v == null ? '' : v); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; }
+  $('b-csv').addEventListener('click', function () {
+    var head = ['Name', 'Power', 'IP address', 'Guest OS', 'vCPU', 'Memory (MB)', 'Storage (GB)', 'Datacenter', 'Cluster', 'ESXi host', 'Folder'];
+    var lines = [head.map(cell).join(',')].concat(vmFiltered().map(function (v) {
+      return [v.name, v.power, v.ip, v.os, v.cpu, v.mem_mb, v.sto_gb, v.dc, v.cluster, v.host, v.folder].map(cell).join(','); }));
+    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'vcenter-vms-' + String(D.generated).slice(0, 10) + '.csv'; document.body.appendChild(a); a.click(); document.body.removeChild(a);
   });
-  window.addEventListener("resize", function () { moveInd($(".tab.on")); });
 
-  /* ---------- theme / csv ---------- */
-  try { var saved = localStorage.getItem("vc-theme"); if (saved) document.documentElement.dataset.theme = saved; } catch (e) {}
-  $("#theme").onclick = function () { var t = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; document.documentElement.dataset.theme = t; try { localStorage.setItem("vc-theme", t); } catch (e) {} };
-  $("#csv").onclick = function () {
-    var h = ["Name","Power","IP","Guest OS","vCPU","Memory MB","Storage GB","Cluster","ESXi host","Folder"];
-    var q = function (s) { return '"' + String(s).replace(/"/g, '""') + '"'; };
-    var csv = [h.join(",")].concat(vms.map(function (v) { return [v.name, v.power, v.ip, v.os, v.cpu, v.mem, (v.disk / 1073741824).toFixed(2), v.cluster, v.host, v.folder].map(q).join(","); })).join("\n");
-    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "vcenter-vms-" + (D.generated || "").slice(0, 10) + ".csv"; a.click();
-  };
-
-  /* ---------- go ---------- */
-  requestAnimationFrame(function () {
-    moveInd($(".tab.on")); countUp(); grow(document);
-    var h = (location.hash || "").slice(1); var t = h && document.querySelector('.tab[data-p="' + h + '"]'); if (t) t.click();
-  });
+  /* theme */
+  var root = document.documentElement, saved = null;
+  try { saved = localStorage.getItem('inv-theme'); } catch (e) {}
+  root.setAttribute('data-theme', saved || (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  $('b-theme').addEventListener('click', function () {
+    var t = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; root.setAttribute('data-theme', t);
+    try { localStorage.setItem('inv-theme', t); } catch (e) {} });
 })();
 </script>
+{% endraw %}
 </body>
 </html>
